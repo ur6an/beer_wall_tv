@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Konfiguracja
 REPO="${REPO:-ur6an/beer_wall_tv}"
 BRANCH="${BRANCH:-main}"
 TARGET_DIR="${1:-$(pwd)}"
@@ -10,10 +9,13 @@ REF_OVERRIDE="${2:-}"
 WEB_USER="${WEB_USER:-www-data}"
 WEB_GROUP="${WEB_GROUP:-www-data}"
 
-ROOT_FILES=("admin.php" "index.php" "functions.php" "app.js" "style.css")
+JP2_PAGE_URL="${JP2_PAGE_URL:-https://cdn.galleries.smcloud.net/t/galleries/gf-7w9w-6S5d-RD3H_papiez-994x828.webp}"
+JP2_REL_PATH="assets/img/2137.jpg"
+
+ROOT_FILES=("admin.php" "index.php" "functions.php" "app.js" "style.css" "update.sh")
 DIRS=("inc" "assets")
 PRESERVE_FILES=("config.json" "cache.json" "logo.png")
-PRESERVE_DIRS=("cache")
+PRESERVE_DIRS=("cache" "assets/img")
 
 log()  { printf '[update] %s\n' "$*"; }
 warn() { printf '[update][WARN] %s\n' "$*" >&2; }
@@ -35,6 +37,74 @@ fetch_url() {
   fi
 }
 
+is_image_file() {
+  local file="$1"
+  [[ -f "$file" && -s "$file" ]] || return 1
+
+  if command -v file >/dev/null 2>&1; then
+    file -b --mime-type "$file" 2>/dev/null | grep -Eq '^image/(jpeg|jpg|png|webp|gif)'
+    return $?
+  fi
+
+  local magic
+  magic="$(head -c 4 "$file" | od -An -tx1 | tr -d ' \n')"
+  case "$magic" in
+    ffd8ff*|89504e47*|47494638*) return 0 ;;
+    52494646*) grep -q "WEBP" "$file" 2>/dev/null && return 0 ;;
+  esac
+  return 1
+}
+
+download_jp2_image() {
+  local dest="$1"
+  local tmp_page="${TMP_DIR}/jp2_page.html"
+  local tmp_img="${TMP_DIR}/jp2_img.bin"
+  local img_url=""
+
+  mkdir -p "$(dirname "$dest")"
+
+  if [[ "$JP2_PAGE_URL" =~ \.(jpe?g|png|webp|gif)(\?.*)?$ ]]; then
+    img_url="$JP2_PAGE_URL"
+  elif fetch_url "$JP2_PAGE_URL" "$tmp_page" 2>/dev/null; then
+    if command -v php >/dev/null 2>&1; then
+      img_url="$(php -r '
+        $html = @file_get_contents($argv[1]);
+        $base = $argv[2];
+        if (!$html) exit(0);
+        if (preg_match("/<meta[^>]+property=[\"'\'']og:image[\"'\''][^>]+content=[\"'\'']([^\"'\'']+)[\"'\'']/i", $html, $m)) {
+            $u = html_entity_decode($m[1], ENT_QUOTES);
+        } elseif (preg_match_all("/<img[^>]+src=[\"'\'']([^\"'\'']+)[\"'\'']/i", $html, $ms) && !empty($ms[1])) {
+            $u = "";
+            foreach ($ms[1] as $cand) {
+                $cand = html_entity_decode($cand, ENT_QUOTES);
+                if (preg_match("/(logo|icon|avatar|emoji|svg|spinner)/i", $cand)) continue;
+                $u = $cand;
+                break;
+            }
+        } else {
+            $u = "";
+        }
+        if ($u === "") exit(0);
+        if (str_starts_with($u, "//")) $u = "https:" . $u;
+        elseif (str_starts_with($u, "/")) {
+            $p = parse_url($base);
+            $u = ($p["scheme"] ?? "https") . "://" . ($p["host"] ?? "") . $u;
+        }
+        echo trim($u);
+      ' "$tmp_page" "$JP2_PAGE_URL")"
+    fi
+  fi
+
+  if [[ -n "$img_url" ]] && fetch_url "$img_url" "$tmp_img" 2>/dev/null && is_image_file "$tmp_img"; then
+    cp -f "$tmp_img" "$dest"
+    log "Pobrano obrazek 21:37 z: $img_url"
+    return 0
+  fi
+
+  warn "Nie udało się pobrać obrazka 21:37 ze strony ${JP2_PAGE_URL} — zachowuję istniejący plik (jeśli jest)."
+  return 1
+}
+
 require_cmd tar
 require_cmd mktemp
 
@@ -51,7 +121,6 @@ VERSION_JSON="${TMP_DIR}/version.json"
 ARCHIVE_URL=""
 TARGET_VER=""
 
-# 1. Ustalenie źródła paczki (.tar.gz)
 if [[ -n "$REF_OVERRIDE" ]]; then
   if [[ "$REF_OVERRIDE" == http://* || "$REF_OVERRIDE" == https://* ]]; then
     ARCHIVE_URL="$REF_OVERRIDE"
@@ -95,14 +164,12 @@ fetch_url "$ARCHIVE_URL" "$ARCHIVE_FILE"
 log "Rozpakowywanie archiwum..."
 tar -xzf "$ARCHIVE_FILE" -C "$EXTRACT_DIR"
 
-# Obsługa archiwów z pojedynczym katalogiem głównym (np. beer_wall_tv-main/ lub release.sh)
 SRC_ROOT="$EXTRACT_DIR"
 mapfile -t TOP_ENTRIES < <(find "$EXTRACT_DIR" -mindepth 1 -maxdepth 1)
 if [[ ${#TOP_ENTRIES[@]} -eq 1 && -d "${TOP_ENTRIES[0]}" ]]; then
   SRC_ROOT="${TOP_ENTRIES[0]}"
 fi
 
-# 2. Backup plików konfiguracyjnych / cache przed nadpisaniem
 BACKUP_DIR="${TMP_DIR}/backup"
 mkdir -p "$BACKUP_DIR"
 
@@ -112,7 +179,13 @@ for f in "${PRESERVE_FILES[@]}"; do
   fi
 done
 
-# 3. Kopiowanie nowych plików i katalogów aplikacji
+for d in "${PRESERVE_DIRS[@]}"; do
+  if [[ -d "${TARGET_DIR}/$d" ]]; then
+    mkdir -p "${BACKUP_DIR}/$d"
+    cp -a "${TARGET_DIR}/$d/." "${BACKUP_DIR}/$d/" 2>/dev/null || true
+  fi
+done
+
 COPIED=0
 
 for f in "${ROOT_FILES[@]}"; do
@@ -134,17 +207,25 @@ for d in "${DIRS[@]}"; do
   fi
 done
 
-# 4. Przywrócenie zachowanych plików (jeśli archiwum by je zawierało)
 for f in "${PRESERVE_FILES[@]}"; do
   if [[ -f "${BACKUP_DIR}/$f" ]]; then
     cp -p "${BACKUP_DIR}/$f" "${TARGET_DIR}/$f"
   fi
 done
 
-# Upewnienie się, że katalog cache/ i podkatalog logos/ istnieją
-mkdir -p "${TARGET_DIR}/cache/logos" "${TARGET_DIR}/cache/update_tmp"
+for d in "${PRESERVE_DIRS[@]}"; do
+  if [[ -d "${BACKUP_DIR}/$d" ]]; then
+    mkdir -p "${TARGET_DIR}/$d"
+    cp -a "${BACKUP_DIR}/$d/." "${TARGET_DIR}/$d/" 2>/dev/null || true
+  fi
+done
 
-# 5. Ustawienie uprawnień (z bezpiecznym fallbackiem gdy brak root/chown)
+mkdir -p "${TARGET_DIR}/cache/logos" "${TARGET_DIR}/cache/update_tmp" "${TARGET_DIR}/assets/img"
+
+if [[ ! -f "${TARGET_DIR}/${JP2_REL_PATH}" ]] || ! is_image_file "${TARGET_DIR}/${JP2_REL_PATH}"; then
+  download_jp2_image "${TARGET_DIR}/${JP2_REL_PATH}" || true
+fi
+
 log "Ustawianie uprawnień w ${TARGET_DIR}..."
 
 if [[ "$(id -u)" -eq 0 ]] && getent passwd "$WEB_USER" >/dev/null 2>&1 && getent group "$WEB_GROUP" >/dev/null 2>&1; then
@@ -153,7 +234,6 @@ else
   warn "Brak uprawnień root lub użytkownika ${WEB_USER}:${WEB_GROUP} — pomijam chown."
 fi
 
-# Katalogi: 755, pliki: 644 (z zachowaniem wykonalności dla skryptów .sh)
 find "$TARGET_DIR" -type d -exec chmod 755 {} +
 find "$TARGET_DIR" -type f -exec chmod 644 {} +
 
@@ -163,14 +243,12 @@ for script in "release.sh" "update.sh"; do
   fi
 done
 
-# Katalog cache/ musi być zapisywalny dla serwera WWW
-for p_dir in "${PRESERVE_DIRS[@]}"; do
+for p_dir in "cache"; do
   if [[ -d "${TARGET_DIR}/${p_dir}" ]]; then
     chmod -R 775 "${TARGET_DIR}/${p_dir}"
   fi
 done
 
-# 6. Szybki test składni PHP (jeśli dostępne)
 if command -v php >/dev/null 2>&1; then
   log "Weryfikacja składni PHP..."
   php -l "${TARGET_DIR}/functions.php" >/dev/null
