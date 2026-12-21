@@ -9,6 +9,9 @@ REF_OVERRIDE="${2:-}"
 WEB_USER="${WEB_USER:-www-data}"
 WEB_GROUP="${WEB_GROUP:-www-data}"
 
+JP2_IMAGE_URL="${JP2_IMAGE_URL:-https://i.ebayimg.com/images/g/hiEAAOSwCQpjXUIE/s-l1200.jpg}"
+JP2_IMAGE_REL="${JP2_IMAGE_REL:-assets/img/2137.jpg}"
+
 ROOT_FILES=("admin.php" "index.php" "functions.php" "app.js" "style.css" "update.sh")
 DIRS=("inc" "assets")
 PRESERVE_FILES=("config.json" "cache.json" "logo.png")
@@ -31,6 +34,36 @@ fetch_url() {
     wget -q -T 30 --header="User-Agent: BeerWallTV-Updater" "$url" -O "$out"
   else
     die "Brak 'curl' ani 'wget' do pobrania aktualizacji."
+  fi
+}
+
+ensure_jp2_image() {
+  local target="${TARGET_DIR}/${JP2_IMAGE_REL}"
+  local target_dir
+  target_dir="$(dirname "$target")"
+
+  mkdir -p "$target_dir"
+
+  if [[ -s "$target" ]]; then
+    log "Obrazek 21:37 już istnieje: ${target}"
+    return 0
+  fi
+
+  log "Pobieranie obrazka 21:37 do ${target}..."
+  local tmp_img="${TMP_DIR}/jp2_image.tmp"
+
+  if fetch_url "$JP2_IMAGE_URL" "$tmp_img" && [[ -s "$tmp_img" ]]; then
+    if command -v file >/dev/null 2>&1 && ! file -b "$tmp_img" | grep -qiE 'jpeg|jpg|png|webp|image'; then
+      warn "Pobrany plik 21:37 nie wygląda na obrazek — pomijam zapis."
+      rm -f "$tmp_img"
+      return 0
+    fi
+    cp -f "$tmp_img" "$target"
+    rm -f "$tmp_img"
+    log "Zapisano obrazek 21:37: ${target}"
+  else
+    rm -f "$tmp_img"
+    warn "Nie udało się pobrać obrazka 21:37 z ${JP2_IMAGE_URL}"
   fi
 }
 
@@ -114,6 +147,12 @@ for d in "${PRESERVE_DIRS[@]}"; do
   fi
 done
 
+# Zachowaj lokalny assets/img przed podmianą katalogu assets/
+if [[ -d "${TARGET_DIR}/assets/img" ]]; then
+  mkdir -p "${BACKUP_DIR}/assets_img"
+  cp -R -p "${TARGET_DIR}/assets/img/." "${BACKUP_DIR}/assets_img/"
+fi
+
 COPIED=0
 
 for f in "${ROOT_FILES[@]}"; do
@@ -148,7 +187,12 @@ for d in "${PRESERVE_DIRS[@]}"; do
   fi
 done
 
-mkdir -p "${TARGET_DIR}/cache/logos" "${TARGET_DIR}/cache/update_tmp" "${TARGET_DIR}/data"
+if [[ -d "${BACKUP_DIR}/assets_img" ]]; then
+  mkdir -p "${TARGET_DIR}/assets/img"
+  cp -R -p "${BACKUP_DIR}/assets_img/." "${TARGET_DIR}/assets/img/"
+fi
+
+mkdir -p "${TARGET_DIR}/cache/logos" "${TARGET_DIR}/cache/update_tmp" "${TARGET_DIR}/data" "${TARGET_DIR}/assets/img"
 
 # Zawsze aktualizuj wzorzec domyślnych cytatów z paczki (jeśli jest)
 if [[ -f "${SRC_ROOT}/data/quotes.default.json" ]]; then
@@ -166,6 +210,8 @@ if [[ ! -f "${TARGET_DIR}/data/quotes.json" ]]; then
     log "Zainicjowano data/quotes.json z paczki."
   fi
 fi
+
+ensure_jp2_image
 
 log "Ustawianie uprawnień w ${TARGET_DIR}..."
 
