@@ -150,17 +150,20 @@ done
 
 mkdir -p "${TARGET_DIR}/cache/logos" "${TARGET_DIR}/cache/update_tmp" "${TARGET_DIR}/data"
 
+# Zawsze aktualizuj wzorzec domyślnych cytatów z paczki (jeśli jest)
+if [[ -f "${SRC_ROOT}/data/quotes.default.json" ]]; then
+  cp -f "${SRC_ROOT}/data/quotes.default.json" "${TARGET_DIR}/data/quotes.default.json"
+  log "Zaktualizowano data/quotes.default.json z paczki."
+fi
+
+# Jeśli użytkownik nie ma jeszcze własnego data/quotes.json, zainicjuj go z wzorca
 if [[ ! -f "${TARGET_DIR}/data/quotes.json" ]]; then
-  if [[ -f "${SRC_ROOT}/data/quotes.json" ]]; then
+  if [[ -f "${TARGET_DIR}/data/quotes.default.json" ]]; then
+    cp -f "${TARGET_DIR}/data/quotes.default.json" "${TARGET_DIR}/data/quotes.json"
+    log "Zainicjowano data/quotes.json z data/quotes.default.json."
+  elif [[ -f "${SRC_ROOT}/data/quotes.json" ]]; then
     cp -f "${SRC_ROOT}/data/quotes.json" "${TARGET_DIR}/data/quotes.json"
-    log "Zainicjowano domyślny data/quotes.json z paczki."
-  elif command -v php >/dev/null 2>&1 && [[ -f "${TARGET_DIR}/functions.php" ]]; then
-    php -r '
-      require_once $argv[1];
-      if (function_exists("saveNaQuotes") && function_exists("defaultNaQuotes")) {
-        saveNaQuotes(defaultNaQuotes());
-      }
-    ' "${TARGET_DIR}/functions.php" || warn "Nie udało się wygenerować domyślnego data/quotes.json."
+    log "Zainicjowano data/quotes.json z paczki."
   fi
 fi
 
