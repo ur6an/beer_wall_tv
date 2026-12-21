@@ -9,13 +9,10 @@ REF_OVERRIDE="${2:-}"
 WEB_USER="${WEB_USER:-www-data}"
 WEB_GROUP="${WEB_GROUP:-www-data}"
 
-JP2_PAGE_URL="${JP2_PAGE_URL:-https://cdn.galleries.smcloud.net/t/galleries/gf-7w9w-6S5d-RD3H_papiez-994x828.webp}"
-JP2_REL_PATH="assets/img/2137.jpg"
-
 ROOT_FILES=("admin.php" "index.php" "functions.php" "app.js" "style.css" "update.sh")
 DIRS=("inc" "assets")
 PRESERVE_FILES=("config.json" "cache.json" "logo.png")
-PRESERVE_DIRS=("cache" "assets/img")
+PRESERVE_DIRS=("cache" "data")
 
 log()  { printf '[update] %s\n' "$*"; }
 warn() { printf '[update][WARN] %s\n' "$*" >&2; }
@@ -35,74 +32,6 @@ fetch_url() {
   else
     die "Brak 'curl' ani 'wget' do pobrania aktualizacji."
   fi
-}
-
-is_image_file() {
-  local file="$1"
-  [[ -f "$file" && -s "$file" ]] || return 1
-
-  if command -v file >/dev/null 2>&1; then
-    file -b --mime-type "$file" 2>/dev/null | grep -Eq '^image/(jpeg|jpg|png|webp|gif)'
-    return $?
-  fi
-
-  local magic
-  magic="$(head -c 4 "$file" | od -An -tx1 | tr -d ' \n')"
-  case "$magic" in
-    ffd8ff*|89504e47*|47494638*) return 0 ;;
-    52494646*) grep -q "WEBP" "$file" 2>/dev/null && return 0 ;;
-  esac
-  return 1
-}
-
-download_jp2_image() {
-  local dest="$1"
-  local tmp_page="${TMP_DIR}/jp2_page.html"
-  local tmp_img="${TMP_DIR}/jp2_img.bin"
-  local img_url=""
-
-  mkdir -p "$(dirname "$dest")"
-
-  if [[ "$JP2_PAGE_URL" =~ \.(jpe?g|png|webp|gif)(\?.*)?$ ]]; then
-    img_url="$JP2_PAGE_URL"
-  elif fetch_url "$JP2_PAGE_URL" "$tmp_page" 2>/dev/null; then
-    if command -v php >/dev/null 2>&1; then
-      img_url="$(php -r '
-        $html = @file_get_contents($argv[1]);
-        $base = $argv[2];
-        if (!$html) exit(0);
-        if (preg_match("/<meta[^>]+property=[\"'\'']og:image[\"'\''][^>]+content=[\"'\'']([^\"'\'']+)[\"'\'']/i", $html, $m)) {
-            $u = html_entity_decode($m[1], ENT_QUOTES);
-        } elseif (preg_match_all("/<img[^>]+src=[\"'\'']([^\"'\'']+)[\"'\'']/i", $html, $ms) && !empty($ms[1])) {
-            $u = "";
-            foreach ($ms[1] as $cand) {
-                $cand = html_entity_decode($cand, ENT_QUOTES);
-                if (preg_match("/(logo|icon|avatar|emoji|svg|spinner)/i", $cand)) continue;
-                $u = $cand;
-                break;
-            }
-        } else {
-            $u = "";
-        }
-        if ($u === "") exit(0);
-        if (str_starts_with($u, "//")) $u = "https:" . $u;
-        elseif (str_starts_with($u, "/")) {
-            $p = parse_url($base);
-            $u = ($p["scheme"] ?? "https") . "://" . ($p["host"] ?? "") . $u;
-        }
-        echo trim($u);
-      ' "$tmp_page" "$JP2_PAGE_URL")"
-    fi
-  fi
-
-  if [[ -n "$img_url" ]] && fetch_url "$img_url" "$tmp_img" 2>/dev/null && is_image_file "$tmp_img"; then
-    cp -f "$tmp_img" "$dest"
-    log "Pobrano obrazek 21:37 z: $img_url"
-    return 0
-  fi
-
-  warn "Nie udało się pobrać obrazka 21:37 ze strony ${JP2_PAGE_URL} — zachowuję istniejący plik (jeśli jest)."
-  return 1
 }
 
 require_cmd tar
@@ -181,8 +110,7 @@ done
 
 for d in "${PRESERVE_DIRS[@]}"; do
   if [[ -d "${TARGET_DIR}/$d" ]]; then
-    mkdir -p "${BACKUP_DIR}/$d"
-    cp -a "${TARGET_DIR}/$d/." "${BACKUP_DIR}/$d/" 2>/dev/null || true
+    cp -R -p "${TARGET_DIR}/$d" "${BACKUP_DIR}/$d"
   fi
 done
 
@@ -216,14 +144,24 @@ done
 for d in "${PRESERVE_DIRS[@]}"; do
   if [[ -d "${BACKUP_DIR}/$d" ]]; then
     mkdir -p "${TARGET_DIR}/$d"
-    cp -a "${BACKUP_DIR}/$d/." "${TARGET_DIR}/$d/" 2>/dev/null || true
+    cp -R -p "${BACKUP_DIR}/$d/." "${TARGET_DIR}/$d/"
   fi
 done
 
-mkdir -p "${TARGET_DIR}/cache/logos" "${TARGET_DIR}/cache/update_tmp" "${TARGET_DIR}/assets/img"
+mkdir -p "${TARGET_DIR}/cache/logos" "${TARGET_DIR}/cache/update_tmp" "${TARGET_DIR}/data"
 
-if [[ ! -f "${TARGET_DIR}/${JP2_REL_PATH}" ]] || ! is_image_file "${TARGET_DIR}/${JP2_REL_PATH}"; then
-  download_jp2_image "${TARGET_DIR}/${JP2_REL_PATH}" || true
+if [[ ! -f "${TARGET_DIR}/data/quotes.json" ]]; then
+  if [[ -f "${SRC_ROOT}/data/quotes.json" ]]; then
+    cp -f "${SRC_ROOT}/data/quotes.json" "${TARGET_DIR}/data/quotes.json"
+    log "Zainicjowano domyślny data/quotes.json z paczki."
+  elif command -v php >/dev/null 2>&1 && [[ -f "${TARGET_DIR}/functions.php" ]]; then
+    php -r '
+      require_once $argv[1];
+      if (function_exists("saveNaQuotes") && function_exists("defaultNaQuotes")) {
+        saveNaQuotes(defaultNaQuotes());
+      }
+    ' "${TARGET_DIR}/functions.php" || warn "Nie udało się wygenerować domyślnego data/quotes.json."
+  fi
 fi
 
 log "Ustawianie uprawnień w ${TARGET_DIR}..."
@@ -243,7 +181,7 @@ for script in "release.sh" "update.sh"; do
   fi
 done
 
-for p_dir in "cache"; do
+for p_dir in "${PRESERVE_DIRS[@]}"; do
   if [[ -d "${TARGET_DIR}/${p_dir}" ]]; then
     chmod -R 775 "${TARGET_DIR}/${p_dir}"
   fi
