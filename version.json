@@ -1,7 +1,7 @@
 {
-  "version": "1.0.35",
-  "tag": "v1.0.35",
-  "archive_url": "https://github.com/ur6an/beer_wall_tv/archive/refs/tags/v1.0.35.tar.gz",
+  "version": "1.0.36",
+  "tag": "v1.0.36",
+  "archive_url": "https://github.com/ur6an/beer_wall_tv/archive/refs/tags/v1.0.36.tar.gz",
   "release_notes": "Dodano skalę czcionek, kolory belek i dodatkową cenę OnTap",
-  "updated_at": "2026-12-26T09:46:24Z"
+  "updated_at": "2026-12-26T09:54:21Z"
 }
