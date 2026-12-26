@@ -1,7 +1,7 @@
 {
-  "version": "1.0.44",
-  "tag": "v1.0.44",
-  "archive_url": "https://github.com/ur6an/beer_wall_tv/raw/refs/heads/main/beer_wall_tv-v1.0.44.tar.gz",
+  "version": "1.0.45",
+  "tag": "v1.0.45",
+  "archive_url": "https://github.com/ur6an/beer_wall_tv/raw/refs/heads/main/beer_wall_tv-v1.0.45.tar.gz",
   "release_notes": "Dodanie konfiguracji kolorów piwa",
-  "updated_at": "2026-12-26T13:20:47Z"
+  "updated_at": "2026-12-26T13:32:21Z"
 }
