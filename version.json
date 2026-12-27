@@ -1,7 +1,7 @@
 {
-  "version": "1.0.54",
-  "tag": "v1.0.54",
-  "archive_url": "https://github.com/ur6an/beer_wall_tv/raw/refs/heads/main/beer_wall_tv-v1.0.54.tar.gz",
-  "release_notes": "Poprawka dodatku turniejowgo",
-  "updated_at": "2026-12-27T12:52:49Z"
+  "version": "1.0.55",
+  "tag": "v1.0.55",
+  "archive_url": "https://github.com/ur6an/beer_wall_tv/raw/refs/heads/main/beer_wall_tv-v1.0.55.tar.gz",
+  "release_notes": "Szlifowanie dodatku turniejowego",
+  "updated_at": "2026-12-27T13:12:52Z"
 }
