@@ -279,24 +279,13 @@ mkdir -p "${INSTALL_DIR}" "${INSTALL_DIR}/data" "${BACKUP_DIR}"
 curl -fsSL -o "${INSTALL_DIR}/update.sh" "${UPDATE_SCRIPT_URL}"
 chmod 755 "${INSTALL_DIR}/update.sh"
 
-# Uruchomienie update.sh z katalogu docelowego
-(cd "${INSTALL_DIR}" && bash "${INSTALL_DIR}/update.sh")
+REPO="${REPO}" BRANCH="${BRANCH}" WEB_USER="www-data" WEB_GROUP="www-data" \
+    bash "${INSTALL_DIR}/update.sh" "${INSTALL_DIR}"
 
 if [ ! -f "${INSTALL_DIR}/index.php" ]; then
     echo "BŁĄD: po uruchomieniu update.sh brakuje ${INSTALL_DIR}/index.php" >&2
     exit 1
 fi
-
-if [ -f "${INSTALL_DIR}/data/quotes.default.json" ] && [ ! -f "${INSTALL_DIR}/data/quotes.json" ]; then
-    cp -p "${INSTALL_DIR}/data/quotes.default.json" "${INSTALL_DIR}/data/quotes.json"
-fi
-
-chown -R www-data:www-data "${INSTALL_DIR}"
-find "${INSTALL_DIR}" -type d -exec chmod 755 {} +
-find "${INSTALL_DIR}" -type f -exec chmod 644 {} +
-chmod 775 "${INSTALL_DIR}/data"
-find "${INSTALL_DIR}/data" -type f -exec chmod 664 {} +
-chmod 755 "${INSTALL_DIR}/update.sh"
 
 # -----------------------------------------------------
 # Apache + PHP-FPM
@@ -433,22 +422,23 @@ set -euo pipefail
 
 INSTALL_DIR="${INSTALL_DIR}"
 UPDATE_SCRIPT_URL="${UPDATE_SCRIPT_URL}"
+REPO="${REPO}"
+BRANCH="${BRANCH}"
+REF_OVERRIDE="\${1:-}"
 
 mkdir -p "\${INSTALL_DIR}" "\${INSTALL_DIR}/data"
 curl -fsSL -o "\${INSTALL_DIR}/update.sh" "\${UPDATE_SCRIPT_URL}"
 chmod 755 "\${INSTALL_DIR}/update.sh"
 
-(cd "\${INSTALL_DIR}" && bash "\${INSTALL_DIR}/update.sh")
-
-chown -R www-data:www-data "\${INSTALL_DIR}"
-chmod 775 "\${INSTALL_DIR}/data"
-find "\${INSTALL_DIR}/data" -type f -exec chmod 664 {} +
-chmod 755 "\${INSTALL_DIR}/update.sh"
+REPO="\${REPO}" BRANCH="\${BRANCH}" WEB_USER="www-data" WEB_GROUP="www-data" \
+    bash "\${INSTALL_DIR}/update.sh" "\${INSTALL_DIR}" "\${REF_OVERRIDE}"
 
 apache2ctl configtest
 systemctl restart apache2
-if systemctl list-unit-files | grep -q "php${PHP_VERSION}-fpm.service"; then
-    systemctl restart "php${PHP_VERSION}-fpm"
+
+PHP_VER="\$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null || true)"
+if [ -n "\${PHP_VER}" ] && systemctl list-unit-files | grep -q "php\${PHP_VER}-fpm.service"; then
+    systemctl restart "php\${PHP_VER}-fpm"
 fi
 EOF
 chmod 755 /usr/local/bin/update-beer-wall
