@@ -64,7 +64,7 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
-# Wybór użytkownika kiosku: nigdy nie używamy 'root' dla LightDM autologin
+# Nigdy nie używamy 'root' dla LightDM autologin (PAM blokuje na Debianie)
 if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
     USER_NAME="$SUDO_USER"
 else
@@ -82,27 +82,30 @@ ensure_kiosk_user() {
     USER_HOME="$(eval echo "~${USER_NAME}")"
 }
 
+pkg_has_candidate() {
+    local pkg="$1"
+    local cand
+    cand="$(apt-cache policy "$pkg" 2>/dev/null | awk '/(Kandydująca|Candidate):/ {print $2; exit}')"
+    [ -n "$cand" ] && [ "$cand" != "(none)" ] && [ "$cand" != "(brak)" ] && [ "$cand" != "brak" ]
+}
+
 resolve_browser_pkg() {
     local choice="$1"
     case "$choice" in
         firefox|firefox-esr)
-            if apt-cache policy firefox-esr 2>/dev/null | grep -qE "(Kandydująca|Candidate):\s*[^n(]"; then
-                echo "firefox-esr"
-                return 0
-            fi
-            if apt-cache policy firefox 2>/dev/null | grep -qE "(Kandydująca|Candidate):\s*[^n(]"; then
-                echo "firefox"
-                return 0
-            fi
-            return 1
-            ;;
-        chromium|chromium-browser)
-            for pkg in chromium chromium-browser; do
-                if apt-cache policy "$pkg" 2>/dev/null | grep -qE "(Kandydująca|Candidate):\s*[^n(]"; then
+            for pkg in firefox-esr firefox; do
+                if pkg_has_candidate "$pkg"; then
                     echo "$pkg"
                     return 0
                 fi
             done
+            return 1
+            ;;
+        chromium|chromium-browser)
+            if pkg_has_candidate "chromium"; then
+                echo "chromium"
+                return 0
+            fi
             return 1
             ;;
         *)
@@ -117,8 +120,8 @@ uninstall_beer_wall() {
     echo " Katalog docelowy: ${INSTALL_DIR}"
     echo "======================================"
 
-    if [ "$NON_INTERACTIVE" -eq 0 ] && [ "$PURGE_DATA" -eq 0 ] && [ -t 0 ]; then
-        read -r -p "Usunąć również dane i kopie zapasowe (${INSTALL_DIR}, ${BACKUP_DIR})? [t/N]: " ans
+    if [ "$NON_INTERACTIVE" -eq 0 ] && [ "$PURGE_DATA" -eq 0 ] && [ -r /dev/tty ]; then
+        read -r -p "Usunąć również dane i kopie zapasowe (${INSTALL_DIR}, ${BACKUP_DIR})? [t/N]: " ans </dev/tty || ans=""
         case "${ans,,}" in
             t|tak|y|yes) PURGE_DATA=1 ;;
         esac
@@ -172,12 +175,12 @@ echo "Użytkownik kiosku: ${USER_NAME} (${USER_HOME})"
 apt-get -o Acquire::ForceIPv4=true update || apt-get update
 
 if [ -z "$BROWSER_CHOICE" ]; then
-    if [ -t 0 ] && [ "$NON_INTERACTIVE" -eq 0 ]; then
+    if [ "$NON_INTERACTIVE" -eq 0 ] && [ -r /dev/tty ]; then
         echo ""
         echo "Wybierz przeglądarkę dla kiosku TV:"
         echo "  1) chromium (zalecane dla CSS/animacji, jeśli dostępne w APT)"
         echo "  2) firefox-esr (bezpieczny fallback dla długiego uptime)"
-        read -r -p "Wybór [1/2, domyślnie 1]: " b_ans
+        read -r -p "Wybór [1/2, domyślnie 1]: " b_ans </dev/tty || b_ans="1"
         case "${b_ans:-1}" in
             2) BROWSER_CHOICE="firefox" ;;
             *) BROWSER_CHOICE="chromium" ;;
@@ -355,22 +358,23 @@ cat >/usr/local/bin/beer-wall-kiosk.sh <<EOF
 set -u
 export DISPLAY=:0
 BROWSER_CHOICE="${BROWSER_CHOICE}"
+BROWSER_PKG="${BROWSER_PKG}"
 URL="http://localhost/"
 
 sleep 15
 
 while true; do
     if [ "\${BROWSER_CHOICE}" = "firefox" ]; then
-        if command -v firefox-esr >/dev/null 2>&1; then
-            firefox-esr --kiosk --private-window "\${URL}"
+        if command -v "\${BROWSER_PKG}" >/dev/null 2>&1; then
+            "\${BROWSER_PKG}" --kiosk --private-window "\${URL}"
         else
-            firefox --kiosk --private-window "\${URL}"
+            firefox-esr --kiosk --private-window "\${URL}"
         fi
     else
-        if command -v chromium >/dev/null 2>&1; then
-            chromium --kiosk --incognito --noerrdialogs --disable-session-crashed-bubble "\${URL}"
+        if command -v "\${BROWSER_PKG}" >/dev/null 2>&1; then
+            "\${BROWSER_PKG}" --kiosk --incognito --noerrdialogs --disable-session-crashed-bubble "\${URL}"
         else
-            chromium-browser --kiosk --incognito --noerrdialogs --disable-session-crashed-bubble "\${URL}"
+            chromium --kiosk --incognito --noerrdialogs --disable-session-crashed-bubble "\${URL}"
         fi
     fi
     sleep 5
@@ -498,7 +502,7 @@ echo "======================================"
 echo " INSTALACJA ZAKOŃCZONA"
 echo " Katalog: ${INSTALL_DIR}"
 echo " Użytkownik kiosku: ${USER_NAME}"
-echo " Przeglądarka: ${BROWSER_CHOICE}"
+echo " Przeglądarka: ${BROWSER_CHOICE} (${BROWSER_PKG})"
 echo " Odinstalowanie: sudo bash /tmp/install_beer.sh --uninstall"
 echo " Następny krok: sudo reboot"
 echo "======================================"
