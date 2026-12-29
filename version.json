@@ -1,7 +1,7 @@
 {
-  "version": "1.0.56",
-  "tag": "v1.0.56",
-  "archive_url": "https://github.com/ur6an/beer_wall_tv/raw/refs/heads/main/beer_wall_tv-v1.0.56.tar.gz",
-  "release_notes": "Poprawka z pobieraniem danych",
-  "updated_at": "2026-12-29T13:56:33Z"
+  "version": "1.0.57",
+  "tag": "v1.0.57",
+  "archive_url": "https://github.com/ur6an/beer_wall_tv/raw/refs/heads/main/beer_wall_tv-v1.0.57.tar.gz",
+  "release_notes": "restart usługi",
+  "updated_at": "2026-12-29T14:45:37Z"
 }
