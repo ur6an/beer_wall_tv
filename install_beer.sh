@@ -163,6 +163,7 @@ uninstall_beer_wall() {
     rm -f /usr/local/bin/beer-wall-kiosk.sh /usr/local/bin/firefox-kiosk.sh /usr/local/bin/update-beer-wall
     rm -f /etc/X11/xorg.conf.d/10-monitor.conf
     rm -f /etc/lightdm/lightdm.conf.d/10-autologin.conf
+    rm -f /etc/apache2/conf-available/servername.conf /etc/apache2/conf-enabled/servername.conf
 
     for u in "$USER_NAME" "kiosk"; do
         if id -u "$u" >/dev/null 2>&1; then
@@ -306,6 +307,11 @@ if [ -f "/etc/apache2/conf-available/php${PHP_VERSION}-fpm.conf" ]; then
     a2enconf "php${PHP_VERSION}-fpm" >/dev/null 2>&1 || true
 fi
 
+cat >/etc/apache2/conf-available/servername.conf <<'EOF'
+ServerName localhost
+EOF
+a2enconf servername >/dev/null 2>&1 || true
+
 cat >/etc/apache2/sites-available/000-default.conf <<EOF
 <VirtualHost *:80>
     DocumentRoot ${INSTALL_DIR}
@@ -344,51 +350,4 @@ xset -dpms
 unclutter -idle 0.5 -root -jitter 2 &
 EOF
 chmod +x "${USER_HOME}/.config/openbox/autostart"
-chown -R "${USER_NAME}:${USER_NAME}" "${USER_HOME}/.config"
-
-mkdir -p /etc/X11/xorg.conf.d
-cat >/etc/X11/xorg.conf.d/10-monitor.conf <<'EOF'
-Section "ServerFlags"
-    Option "BlankTime" "0"
-    Option "StandbyTime" "0"
-    Option "SuspendTime" "0"
-    Option "OffTime" "0"
-EndSection
-
-Section "Extensions"
-    Option "DPMS" "Disable"
-EndSection
-EOF
-
-mkdir -p /etc/lightdm/lightdm.conf.d
-cat >/etc/lightdm/lightdm.conf.d/10-autologin.conf <<EOF
-[Seat:*]
-autologin-user=${USER_NAME}
-autologin-user-timeout=0
-user-session=openbox
-xserver-command=X -s 0 -dpms
-EOF
-systemctl enable lightdm
-
-# -----------------------------------------------------
-# Kiosk (wybór: chromium / firefox-esr)
-# -----------------------------------------------------
-cat >/usr/local/bin/beer-wall-kiosk.sh <<EOF
-#!/usr/bin/env bash
-set -u
-export DISPLAY=:0
-BROWSER_CHOICE="${BROWSER_CHOICE}"
-BROWSER_PKG="${BROWSER_PKG}"
-URL="http://localhost/"
-
-sleep 15
-
-while true; do
-    if [ "\${BROWSER_CHOICE}" = "firefox" ]; then
-        if command -v "\${BROWSER_PKG}" >/dev/null 2>&1; then
-            "\${BROWSER_PKG}" --kiosk --private-window "\${URL}"
-        else
-            firefox-esr --kiosk --private-window "\${URL}"
-        fi
-    else
-        if command -v "\${BROWSER_PKG}" >/dev/null 2>&1; then
+chown -R
