@@ -161,6 +161,7 @@ uninstall_beer_wall() {
     systemctl daemon-reload
 
     rm -f /usr/local/bin/beer-wall-kiosk.sh /usr/local/bin/firefox-kiosk.sh /usr/local/bin/update-beer-wall
+    rm -f /etc/sudoers.d/beer-wall-kiosk
     rm -f /etc/X11/xorg.conf.d/10-monitor.conf
     rm -f /etc/lightdm/lightdm.conf.d/10-autologin.conf
     rm -f /etc/apache2/conf-available/servername.conf /etc/apache2/conf-enabled/servername.conf
@@ -387,7 +388,11 @@ BROWSER_CHOICE="${BROWSER_CHOICE}"
 BROWSER_PKG="${BROWSER_PKG}"
 URL="http://localhost/"
 
-sleep 15
+# Poczekaj na gotowość X11 (max 15s przy starcie systemu; przy restarcie usługi rusza od razu)
+for _ in \$(seq 1 15); do
+    xset q >/dev/null 2>&1 && break
+    sleep 1
+done
 
 while true; do
     if [ "\${BROWSER_CHOICE}" = "firefox" ]; then
@@ -429,6 +434,20 @@ EOF
 
 systemctl daemon-reload
 systemctl enable beer-wall-kiosk.service
+
+# Zezwól wyłącznie na restart usługi kiosku z panelu admina (www-data)
+SYSTEMCTL_BIN="$(command -v systemctl || echo /usr/bin/systemctl)"
+SUDOERS_FILE="/etc/sudoers.d/beer-wall-kiosk"
+if command -v visudo >/dev/null 2>&1; then
+    echo "www-data ALL=(root) NOPASSWD: ${SYSTEMCTL_BIN} restart beer-wall-kiosk.service" > "${SUDOERS_FILE}"
+    chmod 0440 "${SUDOERS_FILE}"
+    if ! visudo -cf "${SUDOERS_FILE}" >/dev/null 2>&1; then
+        echo "UWAGA: niepoprawna składnia ${SUDOERS_FILE} — usuwam plik." >&2
+        rm -f "${SUDOERS_FILE}"
+    fi
+else
+    echo "UWAGA: brak 'visudo' — pomijam tworzenie ${SUDOERS_FILE} (przycisk restartu kiosku w admin.php wymaga sudoers)." >&2
+fi
 
 # -----------------------------------------------------
 # Wrapper aktualizacji (/usr/local/bin/update-beer-wall)
