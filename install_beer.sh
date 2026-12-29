@@ -3,19 +3,64 @@ set -euo pipefail
 
 REPO="${REPO:-ur6an/beer_wall_tv}"
 BRANCH="${BRANCH:-main}"
-INSTALL_DIR="/var/www/beer-wall-tv"
-BACKUP_DIR="/var/www/backup"
+INSTALL_DIR="${INSTALL_DIR:-/var/www/beer-wall-tv}"
+BACKUP_DIR="${BACKUP_DIR:-/var/www/backup}"
 ARCHIVE_URL="${ARCHIVE_URL:-https://raw.githubusercontent.com/${REPO}/refs/heads/${BRANCH}/lamus1.tar.gz}"
 UPDATE_ARCHIVE_URL="${UPDATE_ARCHIVE_URL:-https://raw.githubusercontent.com/${REPO}/refs/heads/${BRANCH}/beer_wall_tv-latest.tar.gz}"
 
-echo "======================================"
-echo " Beer Wall TV Installer (Banana Pi M3)"
-echo " Armbian + Apache/PHP-FPM + Firefox ESR"
-echo " Cel: ${INSTALL_DIR}"
-echo "======================================"
+MODE="install"
+BROWSER_CHOICE="${BROWSER_CHOICE:-}"
+PURGE_DATA=0
+NON_INTERACTIVE=0
+
+usage() {
+    cat <<'EOF'
+Użycie:
+  sudo bash install_beer.sh [opcje]
+
+Opcje:
+  --browser=chromium|firefox   Wybór przeglądarki kiosku
+  -b <chromium|firefox>        To samo co wyżej
+  --uninstall                  Odinstaluj Beer Wall TV i konfigurację kiosku
+  --purge-data                 Przy --uninstall usuń też /var/www/beer-wall-tv i /var/www/backup
+  -y, --yes                    Tryb nieinteraktywny (domyślnie dla --uninstall zachowuje dane)
+  -h, --help                   Pomoc
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --browser=*)
+            BROWSER_CHOICE="${1#*=}"
+            ;;
+        -b|--browser)
+            shift
+            BROWSER_CHOICE="${1:-}"
+            ;;
+        --uninstall)
+            MODE="uninstall"
+            ;;
+        --purge-data)
+            PURGE_DATA=1
+            ;;
+        -y|--yes)
+            NON_INTERACTIVE=1
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Nieznana opcja: $1" >&2
+            usage
+            exit 1
+            ;;
+    esac
+    shift
+done
 
 if [ "$EUID" -ne 0 ]; then
-    echo "Uruchom przez sudo"
+    echo "Uruchom przez sudo" >&2
     exit 1
 fi
 
@@ -24,14 +69,135 @@ if [ -n "${SUDO_USER:-}" ]; then
 else
     USER_NAME="$(logname 2>/dev/null || echo "pi")"
 fi
-
 USER_HOME="$(eval echo "~${USER_NAME}")"
+
+resolve_browser_pkg() {
+    local choice="$1"
+    case "$choice" in
+        firefox|firefox-esr)
+            if apt-cache policy firefox-esr 2>/dev/null | grep -q "Kandydująca:\s*[0-9a-zA-Z]" || \
+               apt-cache policy firefox-esr 2>/dev/null | grep -q "Candidate:\s*[0-9a-zA-Z]"; then
+                echo "firefox-esr"
+                return 0
+            fi
+            if apt-cache policy firefox 2>/dev/null | grep -q "Candidate:\s*[^n]" && \
+               ! apt-cache policy firefox 2>/dev/null | grep -q "Candidate:\s*(none)"; then
+                echo "firefox"
+                return 0
+            fi
+            return 1
+            ;;
+        chromium|chromium-browser)
+            for pkg in chromium chromium-browser; do
+                if apt-cache policy "$pkg" 2>/dev/null | grep -qE "(Kandydująca|Candidate):\s*[^n(]"; then
+                    echo "$pkg"
+                    return 0
+                fi
+            done
+            return 1
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+uninstall_beer_wall() {
+    echo "======================================"
+    echo " Beer Wall TV Uninstaller"
+    echo " Katalog docelowy: ${INSTALL_DIR}"
+    echo "======================================"
+
+    if [ "$NON_INTERACTIVE" -eq 0 ] && [ "$PURGE_DATA" -eq 0 ] && [ -t 0 ]; then
+        read -r -p "Usunąć również dane i kopie zapasowe (${INSTALL_DIR}, ${BACKUP_DIR})? [t/N]: " ans
+        case "${ans,,}" in
+            t|tak|y|yes) PURGE_DATA=1 ;;
+        esac
+    fi
+
+    for svc in beer-wall-kiosk.service firefox-kiosk.service; do
+        systemctl stop "$svc" 2>/dev/null || true
+        systemctl disable "$svc" 2>/dev/null || true
+        rm -f "/etc/systemd/system/${svc}"
+    done
+    systemctl daemon-reload
+
+    rm -f /usr/local/bin/beer-wall-kiosk.sh /usr/local/bin/firefox-kiosk.sh /usr/local/bin/update-beer-wall
+
+    rm -f /etc/X11/xorg.conf.d/10-monitor.conf
+    rm -f /etc/lightdm/lightdm.conf.d/10-autologin.conf
+
+    if [ -f "${USER_HOME}/.config/openbox/autostart" ]; then
+        rm -f "${USER_HOME}/.config/openbox/autostart"
+    fi
+
+    if [ "$PURGE_DATA" -eq 1 ]; then
+        rm -rf "${INSTALL_DIR}" "${BACKUP_DIR}"
+        echo "Usunięto ${INSTALL_DIR} oraz ${BACKUP_DIR}."
+    else
+        echo "Zachowano ${INSTALL_DIR} oraz ${BACKUP_DIR} (użyj --purge-data aby usunąć)."
+    fi
+
+    systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target 2>/dev/null || true
+    echo "Odinstalowanie zakończone."
+}
+
+if [ "$MODE" = "uninstall" ]; then
+    uninstall_beer_wall
+    exit 0
+fi
+
+echo "======================================"
+echo " Beer Wall TV Installer (Banana Pi M3)"
+echo " Armbian/Debian + Apache/PHP-FPM"
+echo " Cel: ${INSTALL_DIR}"
+echo "======================================"
 echo "Użytkownik: ${USER_NAME} (${USER_HOME})"
 
-# -----------------------------------------------------
-# Pakiety systemowe
-# -----------------------------------------------------
-apt-get update
+apt-get -o Acquire::ForceIPv4=true update || apt-get update
+
+if [ -z "$BROWSER_CHOICE" ]; then
+    if [ -t 0 ] && [ "$NON_INTERACTIVE" -eq 0 ]; then
+        echo ""
+        echo "Wybierz przeglądarkę dla kiosku TV:"
+        echo "  1) chromium (zalecane dla CSS/animacji, jeśli dostępne w APT)"
+        echo "  2) firefox-esr (bezpieczny fallback dla długiego uptime)"
+        read -r -p "Wybór [1/2, domyślnie 1]: " b_ans
+        case "${b_ans:-1}" in
+            2) BROWSER_CHOICE="firefox" ;;
+            *) BROWSER_CHOICE="chromium" ;;
+        esac
+    else
+        BROWSER_CHOICE="chromium"
+    fi
+fi
+
+BROWSER_CHOICE="${BROWSER_CHOICE,,}"
+case "$BROWSER_CHOICE" in
+    firefox|firefox-esr) BROWSER_CHOICE="firefox" ;;
+    chromium|chromium-browser) BROWSER_CHOICE="chromium" ;;
+    *)
+        echo "Nieznany wybór przeglądarki: ${BROWSER_CHOICE} (użyj chromium lub firefox)." >&2
+        exit 1
+        ;;
+esac
+
+BROWSER_PKG="$(resolve_browser_pkg "$BROWSER_CHOICE" || true)"
+if [ -z "$BROWSER_PKG" ]; then
+    OTHER_CHOICE="firefox"
+    [ "$BROWSER_CHOICE" = "firefox" ] && OTHER_CHOICE="chromium"
+    FALLBACK_PKG="$(resolve_browser_pkg "$OTHER_CHOICE" || true)"
+    if [ -n "$FALLBACK_PKG" ]; then
+        echo "UWAGA: brak kandydata dla '${BROWSER_CHOICE}', przełączam na '${FALLBACK_PKG}'."
+        BROWSER_PKG="$FALLBACK_PKG"
+        [ "$FALLBACK_PKG" = "firefox-esr" ] || [ "$FALLBACK_PKG" = "firefox" ] && BROWSER_CHOICE="firefox" || BROWSER_CHOICE="chromium"
+    else
+        echo "BŁĄD: brak kandydata w APT zarówno dla chromium, jak i firefox-esr." >&2
+        exit 1
+    fi
+fi
+echo "Wybrana przeglądarka: ${BROWSER_CHOICE} (pakiet: ${BROWSER_PKG})"
+
 apt-get install -y \
     apache2 \
     libapache2-mod-fcgid \
@@ -42,7 +208,7 @@ apt-get install -y \
     php-curl \
     php-xml \
     php-zip \
-    firefox-esr \
+    "$BROWSER_PKG" \
     xserver-xorg \
     xinit \
     openbox \
@@ -75,11 +241,10 @@ curl -fL -o "${TMP_TAR}" "${ARCHIVE_URL}"
 tar -xzf "${TMP_TAR}" -C "${INSTALL_DIR}"
 
 if [ ! -f "${INSTALL_DIR}/index.php" ]; then
-    echo "Brak index.php w ${INSTALL_DIR}"
+    echo "Brak index.php w ${INSTALL_DIR}" >&2
     exit 1
 fi
 
-# Zachowaj domyślne cytaty, jeśli brak aktywnego quotes.json
 if [ -f "${INSTALL_DIR}/data/quotes.default.json" ] && [ ! -f "${INSTALL_DIR}/data/quotes.json" ]; then
     cp -p "${INSTALL_DIR}/data/quotes.default.json" "${INSTALL_DIR}/data/quotes.json"
 fi
@@ -126,7 +291,7 @@ if systemctl list-unit-files | grep -q "php${PHP_VERSION}-fpm.service"; then
 fi
 
 # -----------------------------------------------------
-# Openbox + X11 (brak wygaszania)
+# Openbox + X11 + LightDM autologin
 # -----------------------------------------------------
 mkdir -p "${USER_HOME}/.config/openbox"
 cat >"${USER_HOME}/.config/openbox/autostart" <<'EOF'
@@ -153,9 +318,6 @@ Section "Extensions"
 EndSection
 EOF
 
-# -----------------------------------------------------
-# LightDM autologin
-# -----------------------------------------------------
 mkdir -p /etc/lightdm/lightdm.conf.d
 cat >/etc/lightdm/lightdm.conf.d/10-autologin.conf <<EOF
 [Seat:*]
@@ -167,29 +329,48 @@ EOF
 systemctl enable lightdm
 
 # -----------------------------------------------------
-# Firefox ESR kiosk
+# Kiosk (wybór: chromium / firefox-esr)
 # -----------------------------------------------------
-cat >/usr/local/bin/firefox-kiosk.sh <<'EOF'
+cat >/usr/local/bin/beer-wall-kiosk.sh <<EOF
 #!/usr/bin/env bash
+set -u
 export DISPLAY=:0
+BROWSER_CHOICE="${BROWSER_CHOICE}"
+URL="http://localhost/"
+
 sleep 15
 
 while true; do
-    firefox-esr --kiosk --private-window http://localhost/
+    if [ "\${BROWSER_CHOICE}" = "firefox" ]; then
+        if command -v firefox-esr >/dev/null 2>&1; then
+            firefox-esr --kiosk --private-window "\${URL}"
+        else
+            firefox --kiosk --private-window "\${URL}"
+        fi
+    else
+        if command -v chromium >/dev/null 2>&1; then
+            chromium --kiosk --incognito --noerrdialogs --disable-session-crashed-bubble "\${URL}"
+        else
+            chromium-browser --kiosk --incognito --noerrdialogs --disable-session-crashed-bubble "\${URL}"
+        fi
+    fi
     sleep 5
 done
 EOF
-chmod 755 /usr/local/bin/firefox-kiosk.sh
+chmod 755 /usr/local/bin/beer-wall-kiosk.sh
 
-cat >/etc/systemd/system/firefox-kiosk.service <<EOF
+systemctl disable firefox-kiosk.service 2>/dev/null || true
+rm -f /etc/systemd/system/firefox-kiosk.service
+
+cat >/etc/systemd/system/beer-wall-kiosk.service <<EOF
 [Unit]
-Description=Beer Wall Firefox Kiosk
+Description=Beer Wall TV Kiosk
 After=graphical.target
 
 [Service]
 User=${USER_NAME}
 Environment=DISPLAY=:0
-ExecStart=/usr/local/bin/firefox-kiosk.sh
+ExecStart=/usr/local/bin/beer-wall-kiosk.sh
 Restart=always
 RestartSec=5
 
@@ -198,7 +379,7 @@ WantedBy=graphical.target
 EOF
 
 systemctl daemon-reload
-systemctl enable firefox-kiosk.service
+systemctl enable beer-wall-kiosk.service
 
 # -----------------------------------------------------
 # Skrypt aktualizacji
@@ -224,7 +405,6 @@ PKG_URL="\${PKG_URL:-${UPDATE_ARCHIVE_URL}}"
 
 curl -fL -o "\${TMP_TAR}" "\${PKG_URL}"
 
-# Zachowaj lokalny stan (data/tournament.json, quotes.json, config.json, cache.json, logo.png)
 TMP_KEEP="\$(mktemp -d /tmp/beer-wall-keep.XXXXXX)"
 for item in config.json cache.json logo.png data; do
     if [ -e "\${INSTALL_DIR}/\${item}" ]; then
@@ -292,14 +472,13 @@ else
     echo "UWAGA: brak /dev/watchdog na tym kernelu — pomijam start usługi watchdog."
 fi
 
-# -----------------------------------------------------
-# Blokada uśpienia
-# -----------------------------------------------------
 systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1 || true
 
 echo ""
 echo "======================================"
 echo " INSTALACJA ZAKOŃCZONA"
 echo " Katalog: ${INSTALL_DIR}"
+echo " Przeglądarka: ${BROWSER_CHOICE}"
+echo " Odinstalowanie: sudo bash /tmp/install_beer.sh --uninstall"
 echo " Następny krok: sudo reboot"
 echo "======================================"
