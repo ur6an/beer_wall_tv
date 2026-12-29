@@ -7,11 +7,17 @@ INSTALL_DIR="${INSTALL_DIR:-/var/www/beer-wall-tv}"
 LEGACY_DIR="/var/www/lamus"
 BACKUP_DIR="${BACKUP_DIR:-/var/www/backup}"
 UPDATE_SCRIPT_URL="${UPDATE_SCRIPT_URL:-https://raw.githubusercontent.com/${REPO}/refs/heads/${BRANCH}/update.sh}"
+TMP_UPDATE_SCRIPT="/tmp/beer-wall-update.sh"
 
 MODE=""
 BROWSER_CHOICE="${BROWSER_CHOICE:-}"
 PURGE_DATA=0
 NON_INTERACTIVE=0
+
+cleanup_tmp() {
+    rm -f "${TMP_UPDATE_SCRIPT}"
+}
+trap cleanup_tmp EXIT
 
 usage() {
     cat <<'EOF'
@@ -141,7 +147,7 @@ uninstall_beer_wall() {
     echo "======================================"
 
     if [ "$NON_INTERACTIVE" -eq 0 ] && [ "$PURGE_DATA" -eq 0 ] && [ -r /dev/tty ]; then
-        read -r -p "Usunąć również dane i kopie zapasowe (${INSTALL_DIR}, ${LEGACY_DIR}, ${BACKUP_DIR})? [t/N]: " ans </dev/tty || ans=""
+        read -r -p "Usunąć również dane i kopie zapasowe (${INSTALL_DIR}, ${LEGACY_DIR},${BACKUP_DIR})? [t/N]: " ans </dev/tty || ans=""
         case "${ans,,}" in
             t|tak|y|yes) PURGE_DATA=1 ;;
         esac
@@ -169,14 +175,14 @@ uninstall_beer_wall() {
 
     if [ "$PURGE_DATA" -eq 1 ]; then
         rm -rf "${INSTALL_DIR}" "${LEGACY_DIR}" "${BACKUP_DIR}"
-        rm -f /tmp/lamus.tar.gz /tmp/beer-wall-tv-install.tar.gz /tmp/beer-wall-tv-update.tar.gz /tmp/update.sh
-        echo "Usunięto ${INSTALL_DIR}, ${LEGACY_DIR} oraz ${BACKUP_DIR}."
+        rm -f /tmp/lamus.tar.gz /tmp/beer-wall-tv-install.tar.gz /tmp/beer-wall-tv-update.tar.gz /tmp/update.sh "${TMP_UPDATE_SCRIPT}"
+        echo "Usunięto ${INSTALL_DIR}, ${LEGACY_DIR} oraz${BACKUP_DIR}."
         if id -u kiosk >/dev/null 2>&1 && [ "${SUDO_USER:-}" != "kiosk" ]; then
             userdel -r kiosk 2>/dev/null || true
             echo "Usunięto użytkownika kiosk."
         fi
     else
-        echo "Zachowano ${INSTALL_DIR}, ${LEGACY_DIR} oraz ${BACKUP_DIR} (użyj --purge-data aby usunąć)."
+        echo "Zachowano ${INSTALL_DIR}, ${LEGACY_DIR} oraz${BACKUP_DIR} (użyj --purge-data aby usunąć)."
     fi
 
     systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target 2>/dev/null || true
@@ -233,7 +239,7 @@ if [ -z "$BROWSER_PKG" ]; then
     if [ -n "$FALLBACK_PKG" ]; then
         echo "UWAGA: brak kandydata dla '${BROWSER_CHOICE}', przełączam na '${FALLBACK_PKG}'."
         BROWSER_PKG="$FALLBACK_PKG"
-        if [ "$FALLBACK_PKG" = "firefox-esr" ] || [ "$FALLBACK_PKG" = "firefox" ]; then
+        if [ "$FALLBACK_PKG" = "firefox-esr" ] \vert{}\vert{} [ "$FALLBACK_PKG" = "firefox" ]; then
             BROWSER_CHOICE="firefox"
         else
             BROWSER_CHOICE="chromium"
@@ -243,7 +249,7 @@ if [ -z "$BROWSER_PKG" ]; then
         exit 1
     fi
 fi
-echo "Wybrana przeglądarka: ${BROWSER_CHOICE} (pakiet: ${BROWSER_PKG})"
+echo "Wybrana przeglądarka: ${BROWSER_CHOICE} (pakiet:${BROWSER_PKG})"
 
 apt-get install -y \
     apache2 \
@@ -271,21 +277,26 @@ apt-get install -y \
 PHP_VERSION="$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')"
 
 # -----------------------------------------------------
-# Pobranie i uruchomienie aktualnego update.sh
+# Pobranie i uruchomienie aktualnego update.sh z /tmp
 # -----------------------------------------------------
 echo "== Instalacja/aktualizacja Beer Wall TV przez update.sh =="
 
 mkdir -p "${INSTALL_DIR}" "${INSTALL_DIR}/data" "${BACKUP_DIR}"
-curl -fsSL -o "${INSTALL_DIR}/update.sh" "${UPDATE_SCRIPT_URL}"
-chmod 755 "${INSTALL_DIR}/update.sh"
+curl -fsSL -o "${TMP_UPDATE_SCRIPT}" "${UPDATE_SCRIPT_URL}"
+chmod 755 "${TMP_UPDATE_SCRIPT}"
 
 REPO="${REPO}" BRANCH="${BRANCH}" WEB_USER="www-data" WEB_GROUP="www-data" \
-    bash "${INSTALL_DIR}/update.sh" "${INSTALL_DIR}"
+    bash "${TMP_UPDATE_SCRIPT}" "${INSTALL_DIR}"
 
 if [ ! -f "${INSTALL_DIR}/index.php" ]; then
     echo "BŁĄD: po uruchomieniu update.sh brakuje ${INSTALL_DIR}/index.php" >&2
     exit 1
 fi
+
+# Zachowaj świeżą wersję update.sh po ewentualnym nadpisaniu przez paczkę
+cp -f "${TMP_UPDATE_SCRIPT}" "${INSTALL_DIR}/update.sh"
+chown www-data:www-data "${INSTALL_DIR}/update.sh"
+chmod 755 "${INSTALL_DIR}/update.sh"
 
 # -----------------------------------------------------
 # Apache + PHP-FPM
@@ -381,111 +392,3 @@ while true; do
         fi
     else
         if command -v "\${BROWSER_PKG}" >/dev/null 2>&1; then
-            "\${BROWSER_PKG}" --kiosk --incognito --noerrdialogs --disable-session-crashed-bubble "\${URL}"
-        else
-            chromium --kiosk --incognito --noerrdialogs --disable-session-crashed-bubble "\${URL}"
-        fi
-    fi
-    sleep 5
-done
-EOF
-chmod 755 /usr/local/bin/beer-wall-kiosk.sh
-
-systemctl disable firefox-kiosk.service 2>/dev/null || true
-rm -f /etc/systemd/system/firefox-kiosk.service
-
-cat >/etc/systemd/system/beer-wall-kiosk.service <<EOF
-[Unit]
-Description=Beer Wall TV Kiosk
-After=graphical.target
-
-[Service]
-User=${USER_NAME}
-Environment=DISPLAY=:0
-ExecStart=/usr/local/bin/beer-wall-kiosk.sh
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=graphical.target
-EOF
-
-systemctl daemon-reload
-systemctl enable beer-wall-kiosk.service
-
-# -----------------------------------------------------
-# Wrapper aktualizacji (/usr/local/bin/update-beer-wall)
-# -----------------------------------------------------
-cat >/usr/local/bin/update-beer-wall <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-
-INSTALL_DIR="${INSTALL_DIR}"
-UPDATE_SCRIPT_URL="${UPDATE_SCRIPT_URL}"
-REPO="${REPO}"
-BRANCH="${BRANCH}"
-REF_OVERRIDE="\${1:-}"
-
-mkdir -p "\${INSTALL_DIR}" "\${INSTALL_DIR}/data"
-curl -fsSL -o "\${INSTALL_DIR}/update.sh" "\${UPDATE_SCRIPT_URL}"
-chmod 755 "\${INSTALL_DIR}/update.sh"
-
-REPO="\${REPO}" BRANCH="\${BRANCH}" WEB_USER="www-data" WEB_GROUP="www-data" \
-    bash "\${INSTALL_DIR}/update.sh" "\${INSTALL_DIR}" "\${REF_OVERRIDE}"
-
-apache2ctl configtest
-systemctl restart apache2
-
-PHP_VER="\$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null || true)"
-if [ -n "\${PHP_VER}" ] && systemctl list-unit-files | grep -q "php\${PHP_VER}-fpm.service"; then
-    systemctl restart "php\${PHP_VER}-fpm"
-fi
-EOF
-chmod 755 /usr/local/bin/update-beer-wall
-
-# -----------------------------------------------------
-# Watchdog (Banana Pi M3 / Allwinner)
-# -----------------------------------------------------
-echo "== Watchdog =="
-modprobe a83t_wdt 2>/dev/null || modprobe sunxi_wdt 2>/dev/null || true
-
-cat >/etc/watchdog.conf <<'EOF'
-watchdog-device = /dev/watchdog
-watchdog-timeout = 15
-interval = 10
-priority = 0
-EOF
-
-mkdir -p /etc/systemd/system/watchdog.service.d
-cat >/etc/systemd/system/watchdog.service.d/override.conf <<'EOF'
-[Service]
-Restart=always
-RestartSec=5
-LimitRTPRIO=infinity
-LimitMEMLOCK=infinity
-EOF
-
-systemctl daemon-reload
-systemctl enable watchdog.service
-
-if [ -e /dev/watchdog ]; then
-    systemctl stop watchdog.service || true
-    sleep 2
-    systemctl start watchdog.service || echo "UWAGA: watchdog nie wystartował automatycznie"
-    systemctl status watchdog.service --no-pager || true
-else
-    echo "UWAGA: brak /dev/watchdog na tym kernelu — pomijam start usługi watchdog."
-fi
-
-systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1 || true
-
-echo ""
-echo "======================================"
-echo " INSTALACJA ZAKOŃCZONA"
-echo " Katalog: ${INSTALL_DIR}"
-echo " Użytkownik kiosku: ${USER_NAME}"
-echo " Przeglądarka: ${BROWSER_CHOICE} (${BROWSER_PKG})"
-echo " Aktualizacja: sudo /usr/local/bin/update-beer-wall"
-echo " Odinstalowanie: sudo bash /tmp/install_beer.sh --uninstall"
-echo " Następny krok: sudo reboot"
-echo "======================================"
