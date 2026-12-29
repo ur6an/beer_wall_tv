@@ -22,7 +22,7 @@ Opcje:
   --browser=chromium|firefox   Wybór przeglądarki kiosku
   -b <chromium|firefox>        To samo co wyżej
   --uninstall                  Odinstaluj Beer Wall TV i konfigurację kiosku
-  --purge-data                 Przy --uninstall usuń też /var/www/beer-wall-tv i /var/www/backup
+  --purge-data                 Przy --uninstall usuń też /var/www/beer-wall-tv, /var/www/backup i użytkownika kiosk
   -y, --yes                    Tryb nieinteraktywny (domyślnie dla --uninstall zachowuje dane)
   -h, --help                   Pomoc
 EOF
@@ -64,24 +64,33 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
-if [ -n "${SUDO_USER:-}" ]; then
+# Wybór użytkownika kiosku: nigdy nie używamy 'root' dla LightDM autologin
+if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
     USER_NAME="$SUDO_USER"
 else
-    USER_NAME="$(logname 2>/dev/null || echo "pi")"
+    USER_NAME="kiosk"
 fi
-USER_HOME="$(eval echo "~${USER_NAME}")"
+
+ensure_kiosk_user() {
+    if ! id -u "$USER_NAME" >/dev/null 2>&1; then
+        echo "== Tworzenie użytkownika kiosku: ${USER_NAME} =="
+        useradd -m -s /bin/bash -G video,render,input "$USER_NAME"
+        passwd -d "$USER_NAME" >/dev/null 2>&1 || true
+    else
+        usermod -aG video,render,input "$USER_NAME" 2>/dev/null || true
+    fi
+    USER_HOME="$(eval echo "~${USER_NAME}")"
+}
 
 resolve_browser_pkg() {
     local choice="$1"
     case "$choice" in
         firefox|firefox-esr)
-            if apt-cache policy firefox-esr 2>/dev/null | grep -q "Kandydująca:\s*[0-9a-zA-Z]" || \
-               apt-cache policy firefox-esr 2>/dev/null | grep -q "Candidate:\s*[0-9a-zA-Z]"; then
+            if apt-cache policy firefox-esr 2>/dev/null | grep -qE "(Kandydująca|Candidate):\s*[^n(]"; then
                 echo "firefox-esr"
                 return 0
             fi
-            if apt-cache policy firefox 2>/dev/null | grep -q "Candidate:\s*[^n]" && \
-               ! apt-cache policy firefox 2>/dev/null | grep -q "Candidate:\s*(none)"; then
+            if apt-cache policy firefox 2>/dev/null | grep -qE "(Kandydująca|Candidate):\s*[^n(]"; then
                 echo "firefox"
                 return 0
             fi
@@ -123,17 +132,21 @@ uninstall_beer_wall() {
     systemctl daemon-reload
 
     rm -f /usr/local/bin/beer-wall-kiosk.sh /usr/local/bin/firefox-kiosk.sh /usr/local/bin/update-beer-wall
-
     rm -f /etc/X11/xorg.conf.d/10-monitor.conf
     rm -f /etc/lightdm/lightdm.conf.d/10-autologin.conf
 
-    if [ -f "${USER_HOME}/.config/openbox/autostart" ]; then
+    USER_HOME="$(eval echo "~${USER_NAME}" 2>/dev/null || echo "")"
+    if [ -n "$USER_HOME" ] && [ -f "${USER_HOME}/.config/openbox/autostart" ]; then
         rm -f "${USER_HOME}/.config/openbox/autostart"
     fi
 
     if [ "$PURGE_DATA" -eq 1 ]; then
         rm -rf "${INSTALL_DIR}" "${BACKUP_DIR}"
         echo "Usunięto ${INSTALL_DIR} oraz ${BACKUP_DIR}."
+        if [ "$USER_NAME" = "kiosk" ] && id -u kiosk >/dev/null 2>&1; then
+            userdel -r kiosk 2>/dev/null || true
+            echo "Usunięto użytkownika kiosk."
+        fi
     else
         echo "Zachowano ${INSTALL_DIR} oraz ${BACKUP_DIR} (użyj --purge-data aby usunąć)."
     fi
@@ -147,12 +160,14 @@ if [ "$MODE" = "uninstall" ]; then
     exit 0
 fi
 
+ensure_kiosk_user
+
 echo "======================================"
 echo " Beer Wall TV Installer (Banana Pi M3)"
 echo " Armbian/Debian + Apache/PHP-FPM"
 echo " Cel: ${INSTALL_DIR}"
 echo "======================================"
-echo "Użytkownik: ${USER_NAME} (${USER_HOME})"
+echo "Użytkownik kiosku: ${USER_NAME} (${USER_HOME})"
 
 apt-get -o Acquire::ForceIPv4=true update || apt-get update
 
@@ -190,7 +205,11 @@ if [ -z "$BROWSER_PKG" ]; then
     if [ -n "$FALLBACK_PKG" ]; then
         echo "UWAGA: brak kandydata dla '${BROWSER_CHOICE}', przełączam na '${FALLBACK_PKG}'."
         BROWSER_PKG="$FALLBACK_PKG"
-        [ "$FALLBACK_PKG" = "firefox-esr" ] || [ "$FALLBACK_PKG" = "firefox" ] && BROWSER_CHOICE="firefox" || BROWSER_CHOICE="chromium"
+        if [ "$FALLBACK_PKG" = "firefox-esr" ] || [ "$FALLBACK_PKG" = "firefox" ]; then
+            BROWSER_CHOICE="firefox"
+        else
+            BROWSER_CHOICE="chromium"
+        fi
     else
         echo "BŁĄD: brak kandydata w APT zarówno dla chromium, jak i firefox-esr." >&2
         exit 1
@@ -478,6 +497,7 @@ echo ""
 echo "======================================"
 echo " INSTALACJA ZAKOŃCZONA"
 echo " Katalog: ${INSTALL_DIR}"
+echo " Użytkownik kiosku: ${USER_NAME}"
 echo " Przeglądarka: ${BROWSER_CHOICE}"
 echo " Odinstalowanie: sudo bash /tmp/install_beer.sh --uninstall"
 echo " Następny krok: sudo reboot"
