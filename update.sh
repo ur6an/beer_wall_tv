@@ -12,7 +12,7 @@ WEB_GROUP="${WEB_GROUP:-www-data}"
 JP2_IMAGE_URL="${JP2_IMAGE_URL:-https://i.ebayimg.com/images/g/hiEAAOSwCQpjXUIE/s-l1200.jpg}"
 JP2_IMAGE_REL="${JP2_IMAGE_REL:-assets/img/2137.jpg}"
 
-ROOT_FILES=("admin.php" "turniej.php" "index.php" "functions.php" "app.js" "style.css" "update.sh")
+ROOT_FILES=("admin.php" "turniej.php" "index.php" "functions.php" "app.js" "style.css" "update.sh" "version.json")
 DIRS=("inc" "assets")
 PRESERVE_FILES=("config.json" "cache.json" "logo.png")
 PRESERVE_DIRS=("cache" "data")
@@ -36,6 +36,15 @@ fetch_url() {
     die "Brak 'curl' ani 'wget' do pobrania aktualizacji."
   fi
 }
+
+# Jeśli użytkownik nie ma jeszcze własnego data/tournament.json, zainicjuj go z paczki
+if [[ ! -f "${TARGET_DIR}/data/tournament.json" && -f "${SRC_ROOT}/data/tournament.json" ]]; then
+  cp -f "${SRC_ROOT}/data/tournament.json" "${TARGET_DIR}/data/tournament.json"
+  log "Zainicjowano data/tournament.json z paczki."
+fi
+
+# Usuń nieaktualny cache sprawdzania wersji z panelu admina
+rm -f "${TARGET_DIR}/cache/update_check.json"
 
 ensure_jp2_image() {
   local target="${TARGET_DIR}/${JP2_IMAGE_REL}"
@@ -131,6 +140,15 @@ mapfile -t TOP_ENTRIES < <(find "$EXTRACT_DIR" -mindepth 1 -maxdepth 1)
 if [[ ${#TOP_ENTRIES[@]} -eq 1 && -d "${TOP_ENTRIES[0]}" ]]; then
   SRC_ROOT="${TOP_ENTRIES[0]}"
 fi
+if [[ ! -f "${SRC_ROOT}/functions.php" && -f "${SRC_ROOT}/lamus/functions.php" ]]; then
+  SRC_ROOT="${SRC_ROOT}/lamus"
+fi
+[[ -f "${SRC_ROOT}/functions.php" ]] || die "Archiwum nie zawiera functions.php — przerywam aktualizację."
+
+if command -v php >/dev/null 2>&1; then
+  log "Weryfikacja składni PHP w pobranej paczce..."
+  find "$SRC_ROOT" -path "${SRC_ROOT}/cache" -prune -o -path "${SRC_ROOT}/dist" -prune -o -name '*.php' -exec php -l {} + >/dev/null
+fi
 
 BACKUP_DIR="${TMP_DIR}/backup"
 mkdir -p "$BACKUP_DIR"
@@ -211,6 +229,15 @@ if [[ ! -f "${TARGET_DIR}/data/quotes.json" ]]; then
   fi
 fi
 
+# Jeśli użytkownik nie ma jeszcze własnego data/tournament.json, zainicjuj go z paczki
+if [[ ! -f "${TARGET_DIR}/data/tournament.json" && -f "${SRC_ROOT}/data/tournament.json" ]]; then
+  cp -f "${SRC_ROOT}/data/tournament.json" "${TARGET_DIR}/data/tournament.json"
+  log "Zainicjowano data/tournament.json z paczki."
+fi
+
+# Usuń nieaktualny cache sprawdzania wersji z panelu admina
+rm -f "${TARGET_DIR}/cache/update_check.json"
+
 ensure_jp2_image
 
 log "Ustawianie uprawnień w ${TARGET_DIR}..."
@@ -232,21 +259,14 @@ done
 
 for p_dir in "${PRESERVE_DIRS[@]}"; do
   if [[ -d "${TARGET_DIR}/${p_dir}" ]]; then
-    chmod -R 775 "${TARGET_DIR}/${p_dir}"
+    find "${TARGET_DIR}/${p_dir}" -type d -exec chmod 775 {} +
+    find "${TARGET_DIR}/${p_dir}" -type f -exec chmod 664 {} +
   fi
 done
 
 if command -v php >/dev/null 2>&1; then
   log "Weryfikacja składni PHP..."
-  php -l "${TARGET_DIR}/functions.php" >/dev/null
-  php -l "${TARGET_DIR}/index.php" >/dev/null
-  if [[ -f "${TARGET_DIR}/admin.php" ]]; then
-    php -l "${TARGET_DIR}/admin.php" >/dev/null
-  fi
-  if [[ -f "${TARGET_DIR}/turniej.php" ]]; then
-    php -l "${TARGET_DIR}/turniej.php" >/dev/null
-  fi
-  find "${TARGET_DIR}/inc" -maxdepth 1 -name '*.php' -exec php -l {} + >/dev/null
+  find "$TARGET_DIR" -path "${TARGET_DIR}/cache" -prune -o -path "${TARGET_DIR}/dist" -prune -o -name '*.php' -exec php -l {} + >/dev/null
 fi
 
 log "Zakończono pomyślnie (zaktualizowano ${COPIED} elementów)."
