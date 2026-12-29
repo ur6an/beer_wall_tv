@@ -4,11 +4,12 @@ set -euo pipefail
 REPO="${REPO:-ur6an/beer_wall_tv}"
 BRANCH="${BRANCH:-main}"
 INSTALL_DIR="${INSTALL_DIR:-/var/www/beer-wall-tv}"
+LEGACY_DIR="/var/www/lamus"
 BACKUP_DIR="${BACKUP_DIR:-/var/www/backup}"
 ARCHIVE_URL="${ARCHIVE_URL:-https://raw.githubusercontent.com/${REPO}/refs/heads/${BRANCH}/lamus1.tar.gz}"
 UPDATE_ARCHIVE_URL="${UPDATE_ARCHIVE_URL:-https://raw.githubusercontent.com/${REPO}/refs/heads/${BRANCH}/beer_wall_tv-latest.tar.gz}"
 
-MODE="install"
+MODE=""
 BROWSER_CHOICE="${BROWSER_CHOICE:-}"
 PURGE_DATA=0
 NON_INTERACTIVE=0
@@ -21,9 +22,9 @@ Użycie:
 Opcje:
   --browser=chromium|firefox   Wybór przeglądarki kiosku
   -b <chromium|firefox>        To samo co wyżej
-  --uninstall                  Odinstaluj Beer Wall TV i konfigurację kiosku
-  --purge-data                 Przy --uninstall usuń też /var/www/beer-wall-tv, /var/www/backup i użytkownika kiosk
-  -y, --yes                    Tryb nieinteraktywny (domyślnie dla --uninstall zachowuje dane)
+  --uninstall                  Odinstaluj Beer Wall TV (wersja nowa + legacy /var/www/lamus)
+  --purge-data                 Przy --uninstall usuń też dane, backupy i użytkownika kiosk
+  -y, --yes                    Tryb nieinteraktywny (domyślnie instalacja; dla --uninstall zachowuje dane)
   -h, --help                   Pomoc
 EOF
 }
@@ -62,6 +63,25 @@ done
 if [ "$EUID" -ne 0 ]; then
     echo "Uruchom przez sudo" >&2
     exit 1
+fi
+
+# Wybór trybu na starcie (interaktywnie z /dev/tty, jeśli nie podano flag)
+if [ -z "$MODE" ]; then
+    if [ "$NON_INTERACTIVE" -eq 0 ] && [ -r /dev/tty ]; then
+        echo ""
+        echo "======================================"
+        echo " Beer Wall TV — Wybierz akcję"
+        echo "======================================"
+        echo "  1) Zainstaluj / zaktualizuj (${INSTALL_DIR})"
+        echo "  2) Odinstaluj (nowa wersja + legacy ${LEGACY_DIR})"
+        read -r -p "Wybór [1/2, domyślnie 1]: " m_ans </dev/tty || m_ans="1"
+        case "${m_ans:-1}" in
+            2) MODE="uninstall" ;;
+            *) MODE="install" ;;
+        esac
+    else
+        MODE="install"
+    fi
 fi
 
 # Nigdy nie używamy 'root' dla LightDM autologin (PAM blokuje na Debianie)
@@ -117,11 +137,12 @@ resolve_browser_pkg() {
 uninstall_beer_wall() {
     echo "======================================"
     echo " Beer Wall TV Uninstaller"
-    echo " Katalog docelowy: ${INSTALL_DIR}"
+    echo " Nowa wersja:   ${INSTALL_DIR}"
+    echo " Wersja legacy: ${LEGACY_DIR}"
     echo "======================================"
 
     if [ "$NON_INTERACTIVE" -eq 0 ] && [ "$PURGE_DATA" -eq 0 ] && [ -r /dev/tty ]; then
-        read -r -p "Usunąć również dane i kopie zapasowe (${INSTALL_DIR}, ${BACKUP_DIR})? [t/N]: " ans </dev/tty || ans=""
+        read -r -p "Usunąć również dane i kopie zapasowe (${INSTALL_DIR}, ${LEGACY_DIR}, ${BACKUP_DIR})? [t/N]: " ans </dev/tty || ans=""
         case "${ans,,}" in
             t|tak|y|yes) PURGE_DATA=1 ;;
         esac
@@ -138,20 +159,25 @@ uninstall_beer_wall() {
     rm -f /etc/X11/xorg.conf.d/10-monitor.conf
     rm -f /etc/lightdm/lightdm.conf.d/10-autologin.conf
 
-    USER_HOME="$(eval echo "~${USER_NAME}" 2>/dev/null || echo "")"
-    if [ -n "$USER_HOME" ] && [ -f "${USER_HOME}/.config/openbox/autostart" ]; then
-        rm -f "${USER_HOME}/.config/openbox/autostart"
-    fi
+    for u in "$USER_NAME" "kiosk"; do
+        if id -u "$u" >/dev/null 2>&1; then
+            uh="$(eval echo "~${u}" 2>/dev/null || echo "")"
+            if [ -n "$uh" ] && [ -f "${uh}/.config/openbox/autostart" ]; then
+                rm -f "${uh}/.config/openbox/autostart"
+            fi
+        fi
+    done
 
     if [ "$PURGE_DATA" -eq 1 ]; then
-        rm -rf "${INSTALL_DIR}" "${BACKUP_DIR}"
-        echo "Usunięto ${INSTALL_DIR} oraz ${BACKUP_DIR}."
-        if [ "$USER_NAME" = "kiosk" ] && id -u kiosk >/dev/null 2>&1; then
+        rm -rf "${INSTALL_DIR}" "${LEGACY_DIR}" "${BACKUP_DIR}"
+        rm -f /tmp/lamus.tar.gz /tmp/beer-wall-tv-install.tar.gz /tmp/beer-wall-tv-update.tar.gz
+        echo "Usunięto ${INSTALL_DIR}, ${LEGACY_DIR} oraz ${BACKUP_DIR}."
+        if id -u kiosk >/dev/null 2>&1 && [ "${SUDO_USER:-}" != "kiosk" ]; then
             userdel -r kiosk 2>/dev/null || true
             echo "Usunięto użytkownika kiosk."
         fi
     else
-        echo "Zachowano ${INSTALL_DIR} oraz ${BACKUP_DIR} (użyj --purge-data aby usunąć)."
+        echo "Zachowano ${INSTALL_DIR}, ${LEGACY_DIR} oraz ${BACKUP_DIR} (użyj --purge-data aby usunąć)."
     fi
 
     systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target 2>/dev/null || true
