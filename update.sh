@@ -37,15 +37,6 @@ fetch_url() {
   fi
 }
 
-# Jeśli użytkownik nie ma jeszcze własnego data/tournament.json, zainicjuj go z paczki
-if [[ ! -f "${TARGET_DIR}/data/tournament.json" && -f "${SRC_ROOT}/data/tournament.json" ]]; then
-  cp -f "${SRC_ROOT}/data/tournament.json" "${TARGET_DIR}/data/tournament.json"
-  log "Zainicjowano data/tournament.json z paczki."
-fi
-
-# Usuń nieaktualny cache sprawdzania wersji z panelu admina
-rm -f "${TARGET_DIR}/cache/update_check.json"
-
 ensure_jp2_image() {
   local target="${TARGET_DIR}/${JP2_IMAGE_REL}"
   local target_dir
