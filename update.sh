@@ -3,247 +3,499 @@ set -euo pipefail
 
 REPO="${REPO:-ur6an/beer_wall_tv}"
 BRANCH="${BRANCH:-main}"
-TARGET_DIR="${1:-$(pwd)}"
-REF_OVERRIDE="${2:-}"
+INSTALL_DIR="${INSTALL_DIR:-/var/www/beer-wall-tv}"
+LEGACY_DIR="/var/www/lamus"
+BACKUP_DIR="${BACKUP_DIR:-/var/www/backup}"
+UPDATE_SCRIPT_URL="${UPDATE_SCRIPT_URL:-https://raw.githubusercontent.com/${REPO}/refs/heads/${BRANCH}/update.sh}"
 
-WEB_USER="${WEB_USER:-www-data}"
-WEB_GROUP="${WEB_GROUP:-www-data}"
+MODE=""
+BROWSER_CHOICE="${BROWSER_CHOICE:-}"
+PURGE_DATA=0
+NON_INTERACTIVE=0
 
-JP2_IMAGE_URL="${JP2_IMAGE_URL:-https://i.ebayimg.com/images/g/hiEAAOSwCQpjXUIE/s-l1200.jpg}"
-JP2_IMAGE_REL="${JP2_IMAGE_REL:-assets/img/2137.jpg}"
+usage() {
+    cat <<'EOF'
+Użycie:
+  sudo bash install_beer.sh [opcje]
 
-ROOT_FILES=("admin.php" "index.php" "functions.php" "app.js" "style.css" "update.sh")
-DIRS=("inc" "assets")
-PRESERVE_FILES=("config.json" "cache.json" "logo.png")
-PRESERVE_DIRS=("cache" "data")
-
-log()  { printf '[update] %s\n' "$*"; }
-warn() { printf '[update][WARN] %s\n' "$*" >&2; }
-die()  { printf '[update][ERR] %s\n' "$*" >&2; exit 1; }
-
-require_cmd() {
-  command -v "$1" >/dev/null 2>&1 || die "Brak wymaganego narzędzia: '$1'."
+Opcje:
+  --browser=chromium|firefox   Wybór przeglądarki kiosku
+  -b <chromium|firefox>        To samo co wyżej
+  --uninstall                  Odinstaluj Beer Wall TV (wersja nowa + legacy /var/www/lamus)
+  --purge-data                 Przy --uninstall usuń też dane, backupy i użytkownika kiosk
+  -y, --yes                    Tryb nieinteraktywny (domyślnie instalacja; dla --uninstall zachowuje dane)
+  -h, --help                   Pomoc
+EOF
 }
 
-fetch_url() {
-  local url="$1"
-  local out="$2"
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --connect-timeout 10 --max-time 60 -H "User-Agent: BeerWallTV-Updater" "$url" -o "$out"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -q -T 30 --header="User-Agent: BeerWallTV-Updater" "$url" -O "$out"
-  else
-    die "Brak 'curl' ani 'wget' do pobrania aktualizacji."
-  fi
-}
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --browser=*)
+            BROWSER_CHOICE="${1#*=}"
+            ;;
+        -b|--browser)
+            shift
+            BROWSER_CHOICE="${1:-}"
+            ;;
+        --uninstall)
+            MODE="uninstall"
+            ;;
+        --purge-data)
+            PURGE_DATA=1
+            ;;
+        -y|--yes)
+            NON_INTERACTIVE=1
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Nieznana opcja: $1" >&2
+            usage
+            exit 1
+            ;;
+    esac
+    shift
+done
 
-ensure_jp2_image() {
-  local target="${TARGET_DIR}/${JP2_IMAGE_REL}"
-  local target_dir
-  target_dir="$(dirname "$target")"
+if [ "$EUID" -ne 0 ]; then
+    echo "Uruchom przez sudo" >&2
+    exit 1
+fi
 
-  mkdir -p "$target_dir"
-
-  if [[ -s "$target" ]]; then
-    log "Obrazek 21:37 już istnieje: ${target}"
-    return 0
-  fi
-
-  log "Pobieranie obrazka 21:37 do ${target}..."
-  local tmp_img="${TMP_DIR}/jp2_image.tmp"
-
-  if fetch_url "$JP2_IMAGE_URL" "$tmp_img" && [[ -s "$tmp_img" ]]; then
-    if command -v file >/dev/null 2>&1 && ! file -b "$tmp_img" | grep -qiE 'jpeg|jpg|png|webp|image'; then
-      warn "Pobrany plik 21:37 nie wygląda na obrazek — pomijam zapis."
-      rm -f "$tmp_img"
-      return 0
+# Wybór trybu na starcie (interaktywnie z /dev/tty, jeśli nie podano flag)
+if [ -z "$MODE" ]; then
+    if [ "$NON_INTERACTIVE" -eq 0 ] && [ -r /dev/tty ]; then
+        echo ""
+        echo "======================================"
+        echo " Beer Wall TV — Wybierz akcję"
+        echo "======================================"
+        echo "  1) Zainstaluj / zaktualizuj (${INSTALL_DIR})"
+        echo "  2) Odinstaluj (nowa wersja + legacy ${LEGACY_DIR})"
+        read -r -p "Wybór [1/2, domyślnie 1]: " m_ans </dev/tty || m_ans="1"
+        case "${m_ans:-1}" in
+            2) MODE="uninstall" ;;
+            *) MODE="install" ;;
+        esac
+    else
+        MODE="install"
     fi
-    cp -f "$tmp_img" "$target"
-    rm -f "$tmp_img"
-    log "Zapisano obrazek 21:37: ${target}"
-  else
-    rm -f "$tmp_img"
-    warn "Nie udało się pobrać obrazka 21:37 z ${JP2_IMAGE_URL}"
-  fi
-}
+fi
 
-require_cmd tar
-require_cmd mktemp
-
-TARGET_DIR="$(cd "$TARGET_DIR" && pwd)"
-[[ -d "$TARGET_DIR" ]] || die "Katalog docelowy nie istnieje: $TARGET_DIR"
-
-TMP_DIR="$(mktemp -d /tmp/beer_wall_update.XXXXXX)"
-cleanup() {
-  rm -rf "$TMP_DIR"
-}
-trap cleanup EXIT
-
-VERSION_JSON="${TMP_DIR}/version.json"
-ARCHIVE_URL=""
-TARGET_VER=""
-
-if [[ -n "$REF_OVERRIDE" ]]; then
-  if [[ "$REF_OVERRIDE" == http://* || "$REF_OVERRIDE" == https://* ]]; then
-    ARCHIVE_URL="$REF_OVERRIDE"
-  else
-    ARCHIVE_URL="https://github.com/${REPO}/archive/refs/heads/${REF_OVERRIDE}.tar.gz"
-  fi
-  log "Pobieranie paczki z podanego źródła: $ARCHIVE_URL"
+# Nigdy nie używamy 'root' dla LightDM autologin (PAM blokuje na Debianie)
+if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
+    USER_NAME="$SUDO_USER"
 else
-  VERSION_URL="https://raw.githubusercontent.com/${REPO}/refs/heads/${BRANCH}/version.json"
-  log "Sprawdzanie version.json: $VERSION_URL"
-  if fetch_url "$VERSION_URL" "$VERSION_JSON"; then
-    if command -v php >/dev/null 2>&1; then
-      ARCHIVE_URL="$(php -r '
-        $d = json_decode(@file_get_contents($argv[1]), true);
-        echo is_array($d) ? trim((string)($d["archive_url"] ?? "")) : "";
-      ' "$VERSION_JSON")"
-      TARGET_VER="$(php -r '
-        $d = json_decode(@file_get_contents($argv[1]), true);
-        echo is_array($d) ? trim((string)($d["version"] ?? "")) : "";
-      ' "$VERSION_JSON")"
-    elif command -v python3 >/dev/null 2>&1; then
-      ARCHIVE_URL="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("archive_url","").strip())' "$VERSION_JSON")"
-      TARGET_VER="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("version","").strip())' "$VERSION_JSON")"
+    USER_NAME="kiosk"
+fi
+
+ensure_kiosk_user() {
+    if ! id -u "$USER_NAME" >/dev/null 2>&1; then
+        echo "== Tworzenie użytkownika kiosku: ${USER_NAME} =="
+        useradd -m -s /bin/bash -G video,render,input "$USER_NAME"
+        passwd -d "$USER_NAME" >/dev/null 2>&1 || true
+    else
+        usermod -aG video,render,input "$USER_NAME" 2>/dev/null || true
     fi
-  fi
+    USER_HOME="$(eval echo "~${USER_NAME}")"
+}
 
-  if [[ -z "$ARCHIVE_URL" ]]; then
-    warn "Nie udało się odczytać archive_url z version.json — używam paczki gałęzi ${BRANCH}."
-    ARCHIVE_URL="https://github.com/${REPO}/archive/refs/heads/${BRANCH}.tar.gz"
-  fi
-  log "Docelowa wersja: ${TARGET_VER:-nieznana} | URL: $ARCHIVE_URL"
+pkg_has_candidate() {
+    local pkg="$1"
+    local cand
+    cand="$(apt-cache policy "$pkg" 2>/dev/null | awk '/(Kandydująca|Candidate):/ {print $2; exit}')"
+    [ -n "$cand" ] && [ "$cand" != "(none)" ] && [ "$cand" != "(brak)" ] && [ "$cand" != "brak" ]
+}
+
+resolve_browser_pkg() {
+    local choice="$1"
+    case "$choice" in
+        firefox|firefox-esr)
+            for pkg in firefox-esr firefox; do
+                if pkg_has_candidate "$pkg"; then
+                    echo "$pkg"
+                    return 0
+                fi
+            done
+            return 1
+            ;;
+        chromium|chromium-browser)
+            if pkg_has_candidate "chromium"; then
+                echo "chromium"
+                return 0
+            fi
+            return 1
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+uninstall_beer_wall() {
+    echo "======================================"
+    echo " Beer Wall TV Uninstaller"
+    echo " Nowa wersja:   ${INSTALL_DIR}"
+    echo " Wersja legacy: ${LEGACY_DIR}"
+    echo "======================================"
+
+    if [ "$NON_INTERACTIVE" -eq 0 ] && [ "$PURGE_DATA" -eq 0 ] && [ -r /dev/tty ]; then
+        read -r -p "Usunąć również dane i kopie zapasowe (${INSTALL_DIR}, ${LEGACY_DIR}, ${BACKUP_DIR})? [t/N]: " ans </dev/tty || ans=""
+        case "${ans,,}" in
+            t|tak|y|yes) PURGE_DATA=1 ;;
+        esac
+    fi
+
+    for svc in beer-wall-kiosk.service firefox-kiosk.service; do
+        systemctl stop "$svc" 2>/dev/null || true
+        systemctl disable "$svc" 2>/dev/null || true
+        rm -f "/etc/systemd/system/${svc}"
+    done
+    systemctl daemon-reload
+
+    rm -f /usr/local/bin/beer-wall-kiosk.sh /usr/local/bin/firefox-kiosk.sh /usr/local/bin/update-beer-wall
+    rm -f /etc/X11/xorg.conf.d/10-monitor.conf
+    rm -f /etc/lightdm/lightdm.conf.d/10-autologin.conf
+
+    for u in "$USER_NAME" "kiosk"; do
+        if id -u "$u" >/dev/null 2>&1; then
+            uh="$(eval echo "~${u}" 2>/dev/null || echo "")"
+            if [ -n "$uh" ] && [ -f "${uh}/.config/openbox/autostart" ]; then
+                rm -f "${uh}/.config/openbox/autostart"
+            fi
+        fi
+    done
+
+    if [ "$PURGE_DATA" -eq 1 ]; then
+        rm -rf "${INSTALL_DIR}" "${LEGACY_DIR}" "${BACKUP_DIR}"
+        rm -f /tmp/lamus.tar.gz /tmp/beer-wall-tv-install.tar.gz /tmp/beer-wall-tv-update.tar.gz /tmp/update.sh
+        echo "Usunięto ${INSTALL_DIR}, ${LEGACY_DIR} oraz ${BACKUP_DIR}."
+        if id -u kiosk >/dev/null 2>&1 && [ "${SUDO_USER:-}" != "kiosk" ]; then
+            userdel -r kiosk 2>/dev/null || true
+            echo "Usunięto użytkownika kiosk."
+        fi
+    else
+        echo "Zachowano ${INSTALL_DIR}, ${LEGACY_DIR} oraz ${BACKUP_DIR} (użyj --purge-data aby usunąć)."
+    fi
+
+    systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target 2>/dev/null || true
+    echo "Odinstalowanie zakończone."
+}
+
+if [ "$MODE" = "uninstall" ]; then
+    uninstall_beer_wall
+    exit 0
 fi
 
-ARCHIVE_FILE="${TMP_DIR}/package.tar.gz"
-EXTRACT_DIR="${TMP_DIR}/extracted"
-mkdir -p "$EXTRACT_DIR"
+ensure_kiosk_user
 
-log "Pobieranie archiwum..."
-fetch_url "$ARCHIVE_URL" "$ARCHIVE_FILE"
+echo "======================================"
+echo " Beer Wall TV Installer (Banana Pi M3)"
+echo " Armbian/Debian + Apache/PHP-FPM"
+echo " Cel: ${INSTALL_DIR}"
+echo "======================================"
+echo "Użytkownik kiosku: ${USER_NAME} (${USER_HOME})"
 
-log "Rozpakowywanie archiwum..."
-tar -xzf "$ARCHIVE_FILE" -C "$EXTRACT_DIR"
+apt-get -o Acquire::ForceIPv4=true update || apt-get update
 
-SRC_ROOT="$EXTRACT_DIR"
-mapfile -t TOP_ENTRIES < <(find "$EXTRACT_DIR" -mindepth 1 -maxdepth 1)
-if [[ ${#TOP_ENTRIES[@]} -eq 1 && -d "${TOP_ENTRIES[0]}" ]]; then
-  SRC_ROOT="${TOP_ENTRIES[0]}"
+if [ -z "$BROWSER_CHOICE" ]; then
+    if [ "$NON_INTERACTIVE" -eq 0 ] && [ -r /dev/tty ]; then
+        echo ""
+        echo "Wybierz przeglądarkę dla kiosku TV:"
+        echo "  1) chromium (zalecane dla CSS/animacji, jeśli dostępne w APT)"
+        echo "  2) firefox-esr (bezpieczny fallback dla długiego uptime)"
+        read -r -p "Wybór [1/2, domyślnie 1]: " b_ans </dev/tty || b_ans="1"
+        case "${b_ans:-1}" in
+            2) BROWSER_CHOICE="firefox" ;;
+            *) BROWSER_CHOICE="chromium" ;;
+        esac
+    else
+        BROWSER_CHOICE="chromium"
+    fi
 fi
 
-BACKUP_DIR="${TMP_DIR}/backup"
-mkdir -p "$BACKUP_DIR"
+BROWSER_CHOICE="${BROWSER_CHOICE,,}"
+case "$BROWSER_CHOICE" in
+    firefox|firefox-esr) BROWSER_CHOICE="firefox" ;;
+    chromium|chromium-browser) BROWSER_CHOICE="chromium" ;;
+    *)
+        echo "Nieznany wybór przeglądarki: ${BROWSER_CHOICE} (użyj chromium lub firefox)." >&2
+        exit 1
+        ;;
+esac
 
-for f in "${PRESERVE_FILES[@]}"; do
-  if [[ -f "${TARGET_DIR}/$f" ]]; then
-    cp -p "${TARGET_DIR}/$f" "${BACKUP_DIR}/$f"
-  fi
-done
+BROWSER_PKG="$(resolve_browser_pkg "$BROWSER_CHOICE" || true)"
+if [ -z "$BROWSER_PKG" ]; then
+    OTHER_CHOICE="firefox"
+    [ "$BROWSER_CHOICE" = "firefox" ] && OTHER_CHOICE="chromium"
+    FALLBACK_PKG="$(resolve_browser_pkg "$OTHER_CHOICE" || true)"
+    if [ -n "$FALLBACK_PKG" ]; then
+        echo "UWAGA: brak kandydata dla '${BROWSER_CHOICE}', przełączam na '${FALLBACK_PKG}'."
+        BROWSER_PKG="$FALLBACK_PKG"
+        if [ "$FALLBACK_PKG" = "firefox-esr" ] || [ "$FALLBACK_PKG" = "firefox" ]; then
+            BROWSER_CHOICE="firefox"
+        else
+            BROWSER_CHOICE="chromium"
+        fi
+    else
+        echo "BŁĄD: brak kandydata w APT zarówno dla chromium, jak i firefox-esr." >&2
+        exit 1
+    fi
+fi
+echo "Wybrana przeglądarka: ${BROWSER_CHOICE} (pakiet: ${BROWSER_PKG})"
 
-for d in "${PRESERVE_DIRS[@]}"; do
-  if [[ -d "${TARGET_DIR}/$d" ]]; then
-    cp -R -p "${TARGET_DIR}/$d" "${BACKUP_DIR}/$d"
-  fi
-done
+apt-get install -y \
+    apache2 \
+    libapache2-mod-fcgid \
+    php \
+    php-fpm \
+    php-cli \
+    php-mbstring \
+    php-curl \
+    php-xml \
+    php-zip \
+    "$BROWSER_PKG" \
+    xserver-xorg \
+    xinit \
+    openbox \
+    lightdm \
+    unclutter \
+    xdotool \
+    x11-xserver-utils \
+    curl \
+    tar \
+    ca-certificates \
+    watchdog
 
-# Zachowaj lokalny assets/img przed podmianą katalogu assets/
-if [[ -d "${TARGET_DIR}/assets/img" ]]; then
-  mkdir -p "${BACKUP_DIR}/assets_img"
-  cp -R -p "${TARGET_DIR}/assets/img/." "${BACKUP_DIR}/assets_img/"
+PHP_VERSION="$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')"
+
+# -----------------------------------------------------
+# Pobranie i uruchomienie aktualnego update.sh
+# -----------------------------------------------------
+echo "== Instalacja/aktualizacja Beer Wall TV przez update.sh =="
+
+mkdir -p "${INSTALL_DIR}" "${INSTALL_DIR}/data" "${BACKUP_DIR}"
+curl -fsSL -o "${INSTALL_DIR}/update.sh" "${UPDATE_SCRIPT_URL}"
+chmod 755 "${INSTALL_DIR}/update.sh"
+
+# Uruchomienie update.sh z katalogu docelowego
+(cd "${INSTALL_DIR}" && bash "${INSTALL_DIR}/update.sh")
+
+if [ ! -f "${INSTALL_DIR}/index.php" ]; then
+    echo "BŁĄD: po uruchomieniu update.sh brakuje ${INSTALL_DIR}/index.php" >&2
+    exit 1
 fi
 
-COPIED=0
-
-for f in "${ROOT_FILES[@]}"; do
-  if [[ -f "${SRC_ROOT}/$f" ]]; then
-    cp -f "${SRC_ROOT}/$f" "${TARGET_DIR}/$f"
-    COPIED=$((COPIED + 1))
-  else
-    warn "Brak pliku w paczce: $f"
-  fi
-done
-
-for d in "${DIRS[@]}"; do
-  if [[ -d "${SRC_ROOT}/$d" ]]; then
-    rm -rf "${TARGET_DIR}/$d"
-    cp -R "${SRC_ROOT}/$d" "${TARGET_DIR}/$d"
-    COPIED=$((COPIED + 1))
-  else
-    warn "Brak katalogu w paczce: $d"
-  fi
-done
-
-for f in "${PRESERVE_FILES[@]}"; do
-  if [[ -f "${BACKUP_DIR}/$f" ]]; then
-    cp -p "${BACKUP_DIR}/$f" "${TARGET_DIR}/$f"
-  fi
-done
-
-for d in "${PRESERVE_DIRS[@]}"; do
-  if [[ -d "${BACKUP_DIR}/$d" ]]; then
-    mkdir -p "${TARGET_DIR}/$d"
-    cp -R -p "${BACKUP_DIR}/$d/." "${TARGET_DIR}/$d/"
-  fi
-done
-
-if [[ -d "${BACKUP_DIR}/assets_img" ]]; then
-  mkdir -p "${TARGET_DIR}/assets/img"
-  cp -R -p "${BACKUP_DIR}/assets_img/." "${TARGET_DIR}/assets/img/"
+if [ -f "${INSTALL_DIR}/data/quotes.default.json" ] && [ ! -f "${INSTALL_DIR}/data/quotes.json" ]; then
+    cp -p "${INSTALL_DIR}/data/quotes.default.json" "${INSTALL_DIR}/data/quotes.json"
 fi
 
-mkdir -p "${TARGET_DIR}/cache/logos" "${TARGET_DIR}/cache/update_tmp" "${TARGET_DIR}/data" "${TARGET_DIR}/assets/img"
+chown -R www-data:www-data "${INSTALL_DIR}"
+find "${INSTALL_DIR}" -type d -exec chmod 755 {} +
+find "${INSTALL_DIR}" -type f -exec chmod 644 {} +
+chmod 775 "${INSTALL_DIR}/data"
+find "${INSTALL_DIR}/data" -type f -exec chmod 664 {} +
+chmod 755 "${INSTALL_DIR}/update.sh"
 
-# Zawsze aktualizuj wzorzec domyślnych cytatów z paczki (jeśli jest)
-if [[ -f "${SRC_ROOT}/data/quotes.default.json" ]]; then
-  cp -f "${SRC_ROOT}/data/quotes.default.json" "${TARGET_DIR}/data/quotes.default.json"
-  log "Zaktualizowano data/quotes.default.json z paczki."
+# -----------------------------------------------------
+# Apache + PHP-FPM
+# -----------------------------------------------------
+a2enmod proxy_fcgi setenvif rewrite >/dev/null 2>&1 || true
+if [ -f "/etc/apache2/conf-available/php${PHP_VERSION}-fpm.conf" ]; then
+    a2enconf "php${PHP_VERSION}-fpm" >/dev/null 2>&1 || true
 fi
 
-# Jeśli użytkownik nie ma jeszcze własnego data/quotes.json, zainicjuj go z wzorca
-if [[ ! -f "${TARGET_DIR}/data/quotes.json" ]]; then
-  if [[ -f "${TARGET_DIR}/data/quotes.default.json" ]]; then
-    cp -f "${TARGET_DIR}/data/quotes.default.json" "${TARGET_DIR}/data/quotes.json"
-    log "Zainicjowano data/quotes.json z data/quotes.default.json."
-  elif [[ -f "${SRC_ROOT}/data/quotes.json" ]]; then
-    cp -f "${SRC_ROOT}/data/quotes.json" "${TARGET_DIR}/data/quotes.json"
-    log "Zainicjowano data/quotes.json z paczki."
-  fi
+cat >/etc/apache2/sites-available/000-default.conf <<EOF
+<VirtualHost *:80>
+    DocumentRoot ${INSTALL_DIR}
+
+    <Directory ${INSTALL_DIR}>
+        Options FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+
+    DirectoryIndex index.php index.html
+
+    ErrorLog \${APACHE_LOG_DIR}/error.log
+    CustomLog \${APACHE_LOG_DIR}/access.log combined
+</VirtualHost>
+EOF
+
+apache2ctl configtest
+systemctl enable apache2
+systemctl restart apache2
+
+if systemctl list-unit-files | grep -q "php${PHP_VERSION}-fpm.service"; then
+    systemctl enable "php${PHP_VERSION}-fpm"
+    systemctl restart "php${PHP_VERSION}-fpm"
 fi
 
-ensure_jp2_image
+# -----------------------------------------------------
+# Openbox + X11 + LightDM autologin
+# -----------------------------------------------------
+mkdir -p "${USER_HOME}/.config/openbox"
+cat >"${USER_HOME}/.config/openbox/autostart" <<'EOF'
+#!/usr/bin/env bash
+xset s off
+xset s noblank
+xset -dpms
+unclutter -idle 0.5 -root -jitter 2 &
+EOF
+chmod +x "${USER_HOME}/.config/openbox/autostart"
+chown -R "${USER_NAME}:${USER_NAME}" "${USER_HOME}/.config"
 
-log "Ustawianie uprawnień w ${TARGET_DIR}..."
+mkdir -p /etc/X11/xorg.conf.d
+cat >/etc/X11/xorg.conf.d/10-monitor.conf <<'EOF'
+Section "ServerFlags"
+    Option "BlankTime" "0"
+    Option "StandbyTime" "0"
+    Option "SuspendTime" "0"
+    Option "OffTime" "0"
+EndSection
 
-if [[ "$(id -u)" -eq 0 ]] && getent passwd "$WEB_USER" >/dev/null 2>&1 && getent group "$WEB_GROUP" >/dev/null 2>&1; then
-  chown -R "${WEB_USER}:${WEB_GROUP}" "$TARGET_DIR"
+Section "Extensions"
+    Option "DPMS" "Disable"
+EndSection
+EOF
+
+mkdir -p /etc/lightdm/lightdm.conf.d
+cat >/etc/lightdm/lightdm.conf.d/10-autologin.conf <<EOF
+[Seat:*]
+autologin-user=${USER_NAME}
+autologin-user-timeout=0
+user-session=openbox
+xserver-command=X -s 0 -dpms
+EOF
+systemctl enable lightdm
+
+# -----------------------------------------------------
+# Kiosk (wybór: chromium / firefox-esr)
+# -----------------------------------------------------
+cat >/usr/local/bin/beer-wall-kiosk.sh <<EOF
+#!/usr/bin/env bash
+set -u
+export DISPLAY=:0
+BROWSER_CHOICE="${BROWSER_CHOICE}"
+BROWSER_PKG="${BROWSER_PKG}"
+URL="http://localhost/"
+
+sleep 15
+
+while true; do
+    if [ "\${BROWSER_CHOICE}" = "firefox" ]; then
+        if command -v "\${BROWSER_PKG}" >/dev/null 2>&1; then
+            "\${BROWSER_PKG}" --kiosk --private-window "\${URL}"
+        else
+            firefox-esr --kiosk --private-window "\${URL}"
+        fi
+    else
+        if command -v "\${BROWSER_PKG}" >/dev/null 2>&1; then
+            "\${BROWSER_PKG}" --kiosk --incognito --noerrdialogs --disable-session-crashed-bubble "\${URL}"
+        else
+            chromium --kiosk --incognito --noerrdialogs --disable-session-crashed-bubble "\${URL}"
+        fi
+    fi
+    sleep 5
+done
+EOF
+chmod 755 /usr/local/bin/beer-wall-kiosk.sh
+
+systemctl disable firefox-kiosk.service 2>/dev/null || true
+rm -f /etc/systemd/system/firefox-kiosk.service
+
+cat >/etc/systemd/system/beer-wall-kiosk.service <<EOF
+[Unit]
+Description=Beer Wall TV Kiosk
+After=graphical.target
+
+[Service]
+User=${USER_NAME}
+Environment=DISPLAY=:0
+ExecStart=/usr/local/bin/beer-wall-kiosk.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=graphical.target
+EOF
+
+systemctl daemon-reload
+systemctl enable beer-wall-kiosk.service
+
+# -----------------------------------------------------
+# Wrapper aktualizacji (/usr/local/bin/update-beer-wall)
+# -----------------------------------------------------
+cat >/usr/local/bin/update-beer-wall <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+
+INSTALL_DIR="${INSTALL_DIR}"
+UPDATE_SCRIPT_URL="${UPDATE_SCRIPT_URL}"
+
+mkdir -p "\${INSTALL_DIR}" "\${INSTALL_DIR}/data"
+curl -fsSL -o "\${INSTALL_DIR}/update.sh" "\${UPDATE_SCRIPT_URL}"
+chmod 755 "\${INSTALL_DIR}/update.sh"
+
+(cd "\${INSTALL_DIR}" && bash "\${INSTALL_DIR}/update.sh")
+
+chown -R www-data:www-data "\${INSTALL_DIR}"
+chmod 775 "\${INSTALL_DIR}/data"
+find "\${INSTALL_DIR}/data" -type f -exec chmod 664 {} +
+chmod 755 "\${INSTALL_DIR}/update.sh"
+
+apache2ctl configtest
+systemctl restart apache2
+if systemctl list-unit-files | grep -q "php${PHP_VERSION}-fpm.service"; then
+    systemctl restart "php${PHP_VERSION}-fpm"
+fi
+EOF
+chmod 755 /usr/local/bin/update-beer-wall
+
+# -----------------------------------------------------
+# Watchdog (Banana Pi M3 / Allwinner)
+# -----------------------------------------------------
+echo "== Watchdog =="
+modprobe a83t_wdt 2>/dev/null || modprobe sunxi_wdt 2>/dev/null || true
+
+cat >/etc/watchdog.conf <<'EOF'
+watchdog-device = /dev/watchdog
+watchdog-timeout = 15
+interval = 10
+priority = 0
+EOF
+
+mkdir -p /etc/systemd/system/watchdog.service.d
+cat >/etc/systemd/system/watchdog.service.d/override.conf <<'EOF'
+[Service]
+Restart=always
+RestartSec=5
+LimitRTPRIO=infinity
+LimitMEMLOCK=infinity
+EOF
+
+systemctl daemon-reload
+systemctl enable watchdog.service
+
+if [ -e /dev/watchdog ]; then
+    systemctl stop watchdog.service || true
+    sleep 2
+    systemctl start watchdog.service || echo "UWAGA: watchdog nie wystartował automatycznie"
+    systemctl status watchdog.service --no-pager || true
 else
-  warn "Brak uprawnień root lub użytkownika ${WEB_USER}:${WEB_GROUP} — pomijam chown."
+    echo "UWAGA: brak /dev/watchdog na tym kernelu — pomijam start usługi watchdog."
 fi
 
-find "$TARGET_DIR" -type d -exec chmod 755 {} +
-find "$TARGET_DIR" -type f -exec chmod 644 {} +
+systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1 || true
 
-for script in "release.sh" "update.sh"; do
-  if [[ -f "${TARGET_DIR}/${script}" ]]; then
-    chmod 755 "${TARGET_DIR}/${script}"
-  fi
-done
-
-for p_dir in "${PRESERVE_DIRS[@]}"; do
-  if [[ -d "${TARGET_DIR}/${p_dir}" ]]; then
-    chmod -R 775 "${TARGET_DIR}/${p_dir}"
-  fi
-done
-
-if command -v php >/dev/null 2>&1; then
-  log "Weryfikacja składni PHP..."
-  php -l "${TARGET_DIR}/functions.php" >/dev/null
-  php -l "${TARGET_DIR}/index.php" >/dev/null
-  if [[ -f "${TARGET_DIR}/admin.php" ]]; then
-    php -l "${TARGET_DIR}/admin.php" >/dev/null
-  fi
-  find "${TARGET_DIR}/inc" -maxdepth 1 -name '*.php' -exec php -l {} + >/dev/null
-fi
-
-log "Zakończono pomyślnie (zaktualizowano ${COPIED} elementów)."
+echo ""
+echo "======================================"
+echo " INSTALACJA ZAKOŃCZONA"
+echo " Katalog: ${INSTALL_DIR}"
+echo " Użytkownik kiosku: ${USER_NAME}"
+echo " Przeglądarka: ${BROWSER_CHOICE} (${BROWSER_PKG})"
+echo " Aktualizacja: sudo /usr/local/bin/update-beer-wall"
+echo " Odinstalowanie: sudo bash /tmp/install_beer.sh --uninstall"
+echo " Następny krok: sudo reboot"
+echo "======================================"
