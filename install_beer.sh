@@ -6,8 +6,7 @@ BRANCH="${BRANCH:-main}"
 INSTALL_DIR="${INSTALL_DIR:-/var/www/beer-wall-tv}"
 LEGACY_DIR="/var/www/lamus"
 BACKUP_DIR="${BACKUP_DIR:-/var/www/backup}"
-ARCHIVE_URL="${ARCHIVE_URL:-https://raw.githubusercontent.com/${REPO}/refs/heads/${BRANCH}/lamus1.tar.gz}"
-UPDATE_ARCHIVE_URL="${UPDATE_ARCHIVE_URL:-https://raw.githubusercontent.com/${REPO}/refs/heads/${BRANCH}/beer_wall_tv-latest.tar.gz}"
+UPDATE_SCRIPT_URL="${UPDATE_SCRIPT_URL:-https://raw.githubusercontent.com/${REPO}/refs/heads/${BRANCH}/update.sh}"
 
 MODE=""
 BROWSER_CHOICE="${BROWSER_CHOICE:-}"
@@ -170,7 +169,7 @@ uninstall_beer_wall() {
 
     if [ "$PURGE_DATA" -eq 1 ]; then
         rm -rf "${INSTALL_DIR}" "${LEGACY_DIR}" "${BACKUP_DIR}"
-        rm -f /tmp/lamus.tar.gz /tmp/beer-wall-tv-install.tar.gz /tmp/beer-wall-tv-update.tar.gz
+        rm -f /tmp/lamus.tar.gz /tmp/beer-wall-tv-install.tar.gz /tmp/beer-wall-tv-update.tar.gz /tmp/update.sh
         echo "Usunięto ${INSTALL_DIR}, ${LEGACY_DIR} oraz ${BACKUP_DIR}."
         if id -u kiosk >/dev/null 2>&1 && [ "${SUDO_USER:-}" != "kiosk" ]; then
             userdel -r kiosk 2>/dev/null || true
@@ -272,24 +271,19 @@ apt-get install -y \
 PHP_VERSION="$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')"
 
 # -----------------------------------------------------
-# Pobranie i rozpakowanie Beer Wall TV
+# Pobranie i uruchomienie aktualnego update.sh
 # -----------------------------------------------------
-echo "== Pobieranie strony do ${INSTALL_DIR} =="
+echo "== Instalacja/aktualizacja Beer Wall TV przez update.sh =="
 
-if [ -d "${INSTALL_DIR}" ] && [ "$(ls -A "${INSTALL_DIR}" 2>/dev/null || true)" != "" ]; then
-    mkdir -p "${BACKUP_DIR}"
-    cp -a "${INSTALL_DIR}" "${BACKUP_DIR}/beer-wall-tv_pre_install_$(date +%Y%m%d_%H%M)"
-fi
+mkdir -p "${INSTALL_DIR}" "${INSTALL_DIR}/data" "${BACKUP_DIR}"
+curl -fsSL -o "${INSTALL_DIR}/update.sh" "${UPDATE_SCRIPT_URL}"
+chmod 755 "${INSTALL_DIR}/update.sh"
 
-rm -rf "${INSTALL_DIR}"
-mkdir -p "${INSTALL_DIR}" "${INSTALL_DIR}/data"
-
-TMP_TAR="/tmp/beer-wall-tv-install.tar.gz"
-curl -fL -o "${TMP_TAR}" "${ARCHIVE_URL}"
-tar -xzf "${TMP_TAR}" -C "${INSTALL_DIR}"
+# Uruchomienie update.sh z katalogu docelowego
+(cd "${INSTALL_DIR}" && bash "${INSTALL_DIR}/update.sh")
 
 if [ ! -f "${INSTALL_DIR}/index.php" ]; then
-    echo "Brak index.php w ${INSTALL_DIR}" >&2
+    echo "BŁĄD: po uruchomieniu update.sh brakuje ${INSTALL_DIR}/index.php" >&2
     exit 1
 fi
 
@@ -302,7 +296,7 @@ find "${INSTALL_DIR}" -type d -exec chmod 755 {} +
 find "${INSTALL_DIR}" -type f -exec chmod 644 {} +
 chmod 775 "${INSTALL_DIR}/data"
 find "${INSTALL_DIR}/data" -type f -exec chmod 664 {} +
-[ -f "${INSTALL_DIR}/update.sh" ] && chmod 755 "${INSTALL_DIR}/update.sh"
+chmod 755 "${INSTALL_DIR}/update.sh"
 
 # -----------------------------------------------------
 # Apache + PHP-FPM
@@ -431,53 +425,25 @@ systemctl daemon-reload
 systemctl enable beer-wall-kiosk.service
 
 # -----------------------------------------------------
-# Skrypt aktualizacji
+# Wrapper aktualizacji (/usr/local/bin/update-beer-wall)
 # -----------------------------------------------------
 cat >/usr/local/bin/update-beer-wall <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 
 INSTALL_DIR="${INSTALL_DIR}"
-BACKUP_DIR="${BACKUP_DIR}"
-DATE="\$(date +%Y%m%d_%H%M)"
-TMP_TAR="/tmp/beer-wall-tv-update.tar.gz"
+UPDATE_SCRIPT_URL="${UPDATE_SCRIPT_URL}"
 
-mkdir -p "\${BACKUP_DIR}"
-cp -a "\${INSTALL_DIR}" "\${BACKUP_DIR}/beer-wall-tv_\${DATE}"
+mkdir -p "\${INSTALL_DIR}" "\${INSTALL_DIR}/data"
+curl -fsSL -o "\${INSTALL_DIR}/update.sh" "\${UPDATE_SCRIPT_URL}"
+chmod 755 "\${INSTALL_DIR}/update.sh"
 
-if [ -f "\${INSTALL_DIR}/version.json" ]; then
-    PKG_URL="\$(php -r '\$j=@json_decode(@file_get_contents("${INSTALL_DIR}/version.json"),true); echo \$j["archive_url"] ?? "";')"
-else
-    PKG_URL=""
-fi
-PKG_URL="\${PKG_URL:-${UPDATE_ARCHIVE_URL}}"
-
-curl -fL -o "\${TMP_TAR}" "\${PKG_URL}"
-
-TMP_KEEP="\$(mktemp -d /tmp/beer-wall-keep.XXXXXX)"
-for item in config.json cache.json logo.png data; do
-    if [ -e "\${INSTALL_DIR}/\${item}" ]; then
-        cp -a "\${INSTALL_DIR}/\${item}" "\${TMP_KEEP}/"
-    fi
-done
-
-rm -rf "\${INSTALL_DIR:?}"/*
-tar -xzf "\${TMP_TAR}" -C "\${INSTALL_DIR}"
-
-for item in config.json cache.json logo.png; do
-    if [ -e "\${TMP_KEEP}/\${item}" ]; then
-        cp -a "\${TMP_KEEP}/\${item}" "\${INSTALL_DIR}/"
-    fi
-done
-if [ -d "\${TMP_KEEP}/data" ]; then
-    mkdir -p "\${INSTALL_DIR}/data"
-    cp -a "\${TMP_KEEP}/data/." "\${INSTALL_DIR}/data/"
-fi
-rm -rf "\${TMP_KEEP}"
+(cd "\${INSTALL_DIR}" && bash "\${INSTALL_DIR}/update.sh")
 
 chown -R www-data:www-data "\${INSTALL_DIR}"
 chmod 775 "\${INSTALL_DIR}/data"
 find "\${INSTALL_DIR}/data" -type f -exec chmod 664 {} +
+chmod 755 "\${INSTALL_DIR}/update.sh"
 
 apache2ctl configtest
 systemctl restart apache2
@@ -529,6 +495,7 @@ echo " INSTALACJA ZAKOŃCZONA"
 echo " Katalog: ${INSTALL_DIR}"
 echo " Użytkownik kiosku: ${USER_NAME}"
 echo " Przeglądarka: ${BROWSER_CHOICE} (${BROWSER_PKG})"
+echo " Aktualizacja: sudo /usr/local/bin/update-beer-wall"
 echo " Odinstalowanie: sudo bash /tmp/install_beer.sh --uninstall"
 echo " Następny krok: sudo reboot"
 echo "======================================"
