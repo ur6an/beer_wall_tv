@@ -12,7 +12,7 @@ WEB_GROUP="${WEB_GROUP:-www-data}"
 JP2_IMAGE_URL="${JP2_IMAGE_URL:-https://i.ebayimg.com/images/g/hiEAAOSwCQpjXUIE/s-l1200.jpg}"
 JP2_IMAGE_REL="${JP2_IMAGE_REL:-assets/img/2137.jpg}"
 
-ROOT_FILES=("admin.php" "index.php" "functions.php" "app.js" "style.css" "update.sh")
+ROOT_FILES=("admin.php" "turniej.php" "index.php" "functions.php" "app.js" "style.css" "update.sh")
 DIRS=("inc" "assets")
 PRESERVE_FILES=("config.json" "cache.json" "logo.png")
 PRESERVE_DIRS=("cache" "data")
@@ -242,6 +242,9 @@ if command -v php >/dev/null 2>&1; then
   php -l "${TARGET_DIR}/index.php" >/dev/null
   if [[ -f "${TARGET_DIR}/admin.php" ]]; then
     php -l "${TARGET_DIR}/admin.php" >/dev/null
+  fi
+  if [[ -f "${TARGET_DIR}/turniej.php" ]]; then
+    php -l "${TARGET_DIR}/turniej.php" >/dev/null
   fi
   find "${TARGET_DIR}/inc" -maxdepth 1 -name '*.php' -exec php -l {} + >/dev/null
 fi
